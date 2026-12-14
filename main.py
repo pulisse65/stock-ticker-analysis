@@ -7339,7 +7339,10 @@ def _run_scan_pass() -> dict[str, Any]:
     try:
         _maybe_run_pead()
     except Exception as exc:  # noqa: BLE001
+        # Loud, once a day: a log-only warning here hid a crashing exit hook
+        # for five weeks (2026-11-09 → 12-11).
         log.warning("PEAD hook failed: %s", exc)
+        _pead_notify_error_once(f"hook crashed: {type(exc).__name__}: {str(exc)[:160]}")
 
     # Re-check the live circuit breaker when order state changed this pass,
     # so a breach alerts within one scan of the closing trade instead of
@@ -10344,7 +10347,11 @@ def _pead_run_entries(dry_run: bool = True, force: bool = False) -> dict[str, An
                 placed.append({**a, "exit_session": exit_s, "order_id": (order or {}).get("id"), "status": (order or {}).get("status")})
             _pead_log({"ts": ts, "session_key": key, "symbol": "*", "side": "scan", "qty": 0,
                        "reason": f"{len(cands['candidates'])} candidates, {len(placed)} placed, {len(open_rows)} open",
-                       "raw": {"candidates": cands["candidates"], "source": cands.get("source"), "slots": slots}})
+                       "raw": {"candidates": cands["candidates"], "source": cands.get("source"), "slots": slots,
+                               # every event the rule looked at, so a missed entry can be audited later
+                               "events": [{k: e.get(k) for k in ("symbol", "report", "report_ts", "reaction", "z", "r",
+                                                                  "skip", "error", "time_assumed") if e.get(k) is not None}
+                                          for e in (cands.get("events") or [])][:60]}})
             _pead_entry_done_mem = key
             _WIDGET_CACHE.pop(("pead", "status"), None)
         return {"dry_run": dry_run, "session": key, "source": cands.get("source"), "candidates": cands["candidates"],
@@ -10411,15 +10418,20 @@ def _pead_entries_async() -> bool:
     return True
 
 
-def _maybe_run_pead() -> dict | None:
+def _maybe_run_pead(now=None) -> dict | None:
     """Scan-loop hook. Inert unless PEAD_ENABLED. Entries once per session
-    at/after 09:35 ET (background thread); exits at/after 15:50 ET."""
+    at/after 09:35 ET (background thread); exits at/after 15:50 ET. `now`
+    (ET timestamp) is injectable so tests can exercise both time gates."""
+    # Without this `global`, the assignment below makes the name local and the
+    # exit check raises UnboundLocalError on every pass at/after 15:50 ET —
+    # which silently skipped every exit from 2026-11-09 to 2026-12-11.
+    global _pead_exit_done_mem
     if not PEAD_ENABLED or not _alpaca_enabled() or _supabase_client is None:
         return None
-    now = pd.Timestamp.now(tz=_ET)
+    now = now if now is not None else pd.Timestamp.now(tz=_ET)
     if now.weekday() > 4:
         return None
-    hhmm = now.strftime("%H:%M"); key = _pead_session_key()
+    hhmm = now.strftime("%H:%M"); key = _pead_session_key(now.date())
     out: dict[str, Any] = {}
     if hhmm >= PEAD_ENTRY_AFTER_ET and _pead_entry_done_mem != key:
         done = _pead_entered_today(_pead_rows(), key)

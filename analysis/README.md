@@ -415,6 +415,61 @@ positive in 11/11 years, +0.96% ex-TSLA, watchlist +2.45%. PASS 5/5. Edge is
 small and the level is mostly the names' own (survivorship) drift. Task 6 =
 paper book pre-registration, on the owner's go.
 
+**Five-week read 11/9–12/11 (2026-12-13).** Paper intraday −$3,641 on 301
+fills (prior five weeks 10/5–11/6: −$5,461 on 418). Per fill −$12.1 vs
+−$13.1 — the smaller loss is mostly 28% fewer fills (limit cancellations),
+not a better trade. 135 stops −$11,328 at a realized −20.6% (15% rule,
+unchanged); 166 hold exits +$7,687 (57% wins). At-mid −$2,348. Calls
+−$3,069/113 (24% wins), puts −$572/188 (+$143 at mid) while SPY fell 8.7%
+from 10/28: direction of the tape again, mirrored from Aug–Sep. Signal label
+said "win" on 183 of the 301; 85 of those made money as fills. Nov −$4,565,
+Dec to date −$1,920, all-time paper −$16,309 on 1,763. Live halted since
+10/21, no live trades. By ET hour, two independent five-week windows agree
+only on the afternoon: 14:00–16:00 was −$2,272/59 then −$1,385/56 (at mid
+−$1,121 and −$1,109). 10:00 was positive at mid in both (+$2,263/166,
++$1,672/109) but only positive realized in the second; 11:00–13:00 flipped
+sign between windows. Nothing adopted — a pre-registered afternoon cutoff is
+the one candidate with out-of-window support.
+
+**Entry execution A/B — pre-registered read DONE 2026-12-13: FAIL on (c).**
+Read late (459 limit_mid entries / 24 sessions against a 150 / 10 trigger;
+the first 10 sessions give the same answer on drag: −$5.54/trade).
+(a) drag per trade −$4.30 vs market −$13.78 → 0.31×, PASS (≤0.6×).
+(b) fill rate 65.6%, PASS (≥60). (c) the 158 cancelled entries would have
+returned +$33.47 each at the limit price (15-min mid, no stop) against a
+threshold of `at_mid_per_trade` + $10 = +$2.20 → FAIL by a wide margin. The
+filled set's own no-stop replay is −$12.7/trade, so the gap is ~$46 per
+entry: a limit at mid fills when the contract is coming back to us and
+misses when it runs. Rough market-order counterfactual on the same 459
+signals: filled trades ≈ $9.5 worse each (−$2.9k), missed trades ≈ +$18 each
+after paying both half-spreads (+$2.9k) → about the same total. Limit entries
+cut the spread bill and gave it back in selection. Registered consequence:
+back to market (`ENTRY_ORDER_TYPE=market`, Render env — Paul's switch).
+Caveats: the market baseline is 69 fills from 11/4–11/6, not concurrent; the
+missed-trade figure has no stop and no exit spread. Task 2b (limit-at-mid
+hold exits) is not proposed: the same selection problem applies on the way
+out, and exit-side drag is now the larger piece (−$10.35/trade on holds).
+
+**PEAD book defect found 2026-12-13.** `_maybe_run_pead` assigned
+`_pead_exit_done_mem` without `global`, so the exit check raised
+UnboundLocalError on every scan at/after 15:50 ET from the first session.
+The scan loop caught it and only logged, so nothing surfaced. Effect: TGT
+(bought 11/19 @167.00, due out 12/3) is still open; the on-rule exit was the
+12/3 close 175.95 (+5.4%, +$107), it marks 164.30 on 12/11. Fixed with a
+regression test that injects the clock (the old hook tests ran on a weekend
+and never reached the branch); hook crashes now post one Slack warning a
+day. Also: DE (reported 11/25 pre-market, z 2.41 on today's data) was never
+flagged on 11/26 or 11/27 and the scan rows did not keep the evaluated
+events, so the cause cannot be reconstructed — scan rows now store every
+event with its reaction session, z and skip reason. Deviations are logged in
+`PEAD_BOOK.md`. The suite itself had been crashing since mid-November
+(stop-study fixtures with fixed October dates aged out of a 30-day window);
+fixtures are now relative to today. 294 pass.
+
+**Swing book at week 7 (2026-12-13).** Equity $8,344 (−16.6%) vs SPY −8.7%
+and the universe equal-weight −20.4% since 10/28. Two to four names held most
+weeks; the regime gate kept it 35–60% cash. Read stays ≈ 2027-01-25.
+
 **PEAD book pre-registered 2026-11-08** — see `PEAD_BOOK.md` (S&P 100 minus
 the swing universe, z ≥ 2 reaction → buy next open, $2k slots × 5, sell 10th
 close, paper stock; read at 50 closed trades or 2027-05-08).

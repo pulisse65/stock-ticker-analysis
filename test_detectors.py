@@ -918,9 +918,12 @@ def _ss_pair(strategy, tkr, direction, bar, fill, xfill, reason):
                  raw={"quote_path": [{"t": bar, "mid": fill}, {"t": bar, "mid": xfill}]}),
             dict(id=_ss_seq[0], role="exit", strategy=strategy, signal_ticker=tkr, signal_direction=direction, signal_bar_time=bar,
                  paper=True, qty=1, fill_price=xfill, submitted_at=bar, raw={"exit_reason": reason})]
-_ss_rows = (_ss_pair("purgatory", "AAPL", "call", "2026-10-20T14:00:00+00:00", 1.0, 1.5, "hold")
-            + _ss_pair("purgatory", "MSTR", "call", "2026-10-20T14:01:00+00:00", 3.0, 2.5, "stop_loss")
-            + _ss_pair("vwap_reclaim", "AAPL", "put", "2026-10-20T14:02:00+00:00", 1.0, 0.8, "stop_loss"))
+# Fixture day is relative to today: the payload windows on now - days, and fixed
+# October dates silently aged out of the 30-day window (suite crashed from mid-Nov).
+_fxd = (_dt.now(_tz.utc) - _td(days=3)).strftime("%Y-%m-%d")
+_ss_rows = (_ss_pair("purgatory", "AAPL", "call", _fxd + "T14:00:00+00:00", 1.0, 1.5, "hold")
+            + _ss_pair("purgatory", "MSTR", "call", _fxd + "T14:01:00+00:00", 3.0, 2.5, "stop_loss")
+            + _ss_pair("vwap_reclaim", "AAPL", "put", _fxd + "T14:02:00+00:00", 1.0, 0.8, "stop_loss"))
 _saved_sb6 = main._supabase_client; main._supabase_client = _StopSB(_ss_rows); _reset_study_cache()
 _all = main._stop_study_payload(30, "paper")
 _reset_study_cache(); _aapl = main._stop_study_payload(30, "paper", "purgatory", "aapl", "CALL")
@@ -961,7 +964,7 @@ main.TRADING_DIRECTIONS, main.ALPACA_TRADING_ENABLED, main._select_option_contra
 resp = client.get("/purgatory/status")
 check("status reports trading_directions", resp.status_code == 200 and sorted(resp.json().get("trading_directions") or []) == sorted(main.TRADING_DIRECTIONS), str(resp.json().get("trading_directions")))
 # detail rows: a hold trade whose path dipped 20% (replay would stop, reality held) must be flagged
-_dtrow = {"ticker": "MSTR", "direction": "call", "bar_time": "2026-10-20T14:00:00+00:00", "fill": 4.0, "qty": 1,
+_dtrow = {"ticker": "MSTR", "direction": "call", "bar_time": _fxd + "T14:00:00+00:00", "fill": 4.0, "qty": 1,
        "actual_pnl": 60.0, "exit_reason": "hold", "hold_mid": None,
        "path": [{"t": "a", "mid": 4.0}, {"t": "b", "mid": 3.1}, {"t": "c", "mid": 4.6}]}
 row = main._stop_study_trade_detail(_dtrow, 15.0)
@@ -978,20 +981,20 @@ check("stop-study detail=1 returns per-trade rows (stopped trades without hold_m
 
 
 # ---------------- STOP-STUDY PATH CAPPED AT HOLD DEADLINE ----------------
-_cap_path = [{"t": "2026-10-13T14:13:00+00:00", "mid": 4.6}, {"t": "2026-10-13T14:27:30+00:00", "mid": 4.4},
-             {"t": "2026-10-13T14:28:30+00:00", "mid": 3.8},   # 60 s past the deadline: hold sweep already closed it, dropped
-             {"t": "2026-10-13T15:39:15+00:00", "mid": 0.73},  # 72 min later: garbage after close, dropped
+_cap_path = [{"t": _fxd + "T14:13:00+00:00", "mid": 4.6}, {"t": _fxd + "T14:27:30+00:00", "mid": 4.4},
+             {"t": _fxd + "T14:28:30+00:00", "mid": 3.8},   # 60 s past the deadline: hold sweep already closed it, dropped
+             {"t": _fxd + "T15:39:15+00:00", "mid": 0.73},  # 72 min later: garbage after close, dropped
              {"mid": 1.0}]                                      # no timestamp: dropped
-_capped = main._cap_path_at_deadline(_cap_path, "2026-10-13T14:27:30+00:00")
+_capped = main._cap_path_at_deadline(_cap_path, _fxd + "T14:27:30+00:00")
 check("deadline cap: keeps in-window samples only, drops post-deadline and untimed samples", [p["mid"] for p in _capped] == [4.6, 4.4], str(_capped))
 check("deadline cap: unknown deadline keeps the path", main._cap_path_at_deadline(_cap_path, None) is _cap_path)
-check("deadline cap: datetime deadline accepted", len(main._cap_path_at_deadline(_cap_path, _dt(2026, 10, 13, 14, 27, 30, tzinfo=_tz.utc))) == 2)
+check("deadline cap: datetime deadline accepted", len(main._cap_path_at_deadline(_cap_path, _dt.fromisoformat(_fxd + "T14:27:30+00:00"))) == 2)
 # end-to-end: a held trade with a garbage post-close sample must not replay as a stop
-_late_rows = [dict(id=9, role="entry", strategy="purgatory", signal_ticker="MSTR", signal_direction="call", signal_bar_time="2026-10-13T14:12:00+00:00",
-                   paper=True, qty=1, fill_price=4.6, submitted_at="2026-10-13T14:13:00+00:00",
-                   raw={"hold_deadline": "2026-10-13T14:28:00+00:00", "quote_path": _cap_path}),
-              dict(id=10, role="exit", strategy="purgatory", signal_ticker="MSTR", signal_direction="call", signal_bar_time="2026-10-13T14:12:00+00:00",
-                   paper=True, qty=1, fill_price=4.6, submitted_at="2026-10-13T14:28:30+00:00", raw={"exit_reason": "hold"})]
+_late_rows = [dict(id=9, role="entry", strategy="purgatory", signal_ticker="MSTR", signal_direction="call", signal_bar_time=_fxd + "T14:12:00+00:00",
+                   paper=True, qty=1, fill_price=4.6, submitted_at=_fxd + "T14:13:00+00:00",
+                   raw={"hold_deadline": _fxd + "T14:28:00+00:00", "quote_path": _cap_path}),
+              dict(id=10, role="exit", strategy="purgatory", signal_ticker="MSTR", signal_direction="call", signal_bar_time=_fxd + "T14:12:00+00:00",
+                   paper=True, qty=1, fill_price=4.6, submitted_at=_fxd + "T14:28:30+00:00", raw={"exit_reason": "hold"})]
 _saved_sb8 = main._supabase_client; main._supabase_client = _StopSB(_late_rows); _reset_study_cache()
 _lp = main._stop_study_payload(30, "paper", detail=True)
 main._supabase_client = _saved_sb8
@@ -1413,6 +1416,50 @@ check("pead entries: unreadable ledger raises 503, places nothing", _raised is n
 main._pead_entry_done_mem = None; main._pead_exit_done_mem = None
 resp = client.get("/purgatory/pead")
 check("GET /purgatory/pead responds with the rule parameters", resp.status_code == 200 and resp.json().get("hold_sessions") == 10 and resp.json().get("max_positions") == 5, str(resp.status_code))
+
+# Regression (2026-12-13): the exit hook raised UnboundLocalError on every pass
+# at/after 15:50 ET (missing `global`), so no PEAD exit ever fired. The old
+# hook tests ran on a weekend / before 15:50 and never reached that branch —
+# these inject the clock so both gates run regardless of when the suite runs.
+_svx = (main.PEAD_ENABLED, main._pead_rows, main._alpaca_enabled, main._supabase_client, main._pead_entries_async,
+        main._alpaca_close_position, main._pead_log, main._post_slack_text, main._now_et_date)
+_xrow = {"id": "b1", "ts": "2026-11-19T14:35:12+00:00", "session_key": "2026-11-19", "symbol": "TGT", "side": "buy",
+         "qty": 12, "fill_price": 167.0, "exit_session": "2026-12-03", "parent_id": None, "alpaca_status": "filled"}
+_xclose, _xlog, _xslack = [], [], []
+main.PEAD_ENABLED = True; main._alpaca_enabled = lambda: True; main._supabase_client = object()
+main._pead_rows = lambda: [_xrow, {"id": "s", "session_key": "2026-12-03", "symbol": "*", "side": "scan", "qty": 0}]
+main._pead_entries_async = lambda: True
+main._alpaca_close_position = lambda sym, paper=True, qty=None: (_xclose.append((sym, paper, qty)) or {"id": "o1", "status": "accepted"})
+main._pead_log = lambda r: _xlog.append(r)
+main._post_slack_text = lambda *a, **k: _xslack.append(a)
+main._now_et_date = lambda: _dt(2026, 12, 3).date()
+main._pead_entry_done_mem = "2026-12-03"; main._pead_exit_done_mem = None
+_r = main._maybe_run_pead(now=_pd.Timestamp("2026-12-03 15:49", tz=main._ET))
+check("pead hook 15:49 ET: before the exit gate -> no close", _xclose == [], str(_xclose))
+try:
+    _r = main._maybe_run_pead(now=_pd.Timestamp("2026-12-03 15:51", tz=main._ET)); _raised = None
+except Exception as _e: _r, _raised = None, _e
+check("pead hook 15:51 ET on exit day: does not raise (missing-global regression)", _raised is None, repr(_raised))
+check("pead hook 15:51 ET: due position closed on PAPER with its own qty", _xclose == [("TGT", True, 12)], str(_xclose))
+check("pead hook 15:51 ET: sell row links the buy via parent_id", len(_xlog) == 1 and _xlog[0]["side"] == "sell" and _xlog[0]["parent_id"] == "b1" and _xlog[0]["session_key"] == "2026-12-03", str(_xlog))
+check("pead hook 15:51 ET: one Slack line for the sale; session marked done", len(_xslack) == 1 and main._pead_exit_done_mem == "2026-12-03", str(main._pead_exit_done_mem))
+_r = main._maybe_run_pead(now=_pd.Timestamp("2026-12-03 15:52", tz=main._ET))
+check("pead hook: second pass same session -> no second close", _xclose == [("TGT", True, 12)], str(_xclose))
+# overdue exits still fire on a later session (exit_session <= today)
+_xclose.clear(); _xlog.clear(); main._pead_exit_done_mem = None; main._pead_entry_done_mem = "2026-12-14"
+main._now_et_date = lambda: _dt(2026, 12, 14).date()
+_r = main._maybe_run_pead(now=_pd.Timestamp("2026-12-14 15:50", tz=main._ET))
+check("pead hook: overdue position (exit 12-03) closes on a later session", _xclose == [("TGT", True, 12)] and _xlog and _xlog[0]["session_key"] == "2026-12-14", str(_xclose))
+# broker unreachable -> nothing logged, session NOT marked done, retried next pass
+_xclose.clear(); _xlog.clear(); main._pead_exit_done_mem = None
+main._alpaca_close_position = lambda sym, paper=True, qty=None: None
+_r = main._maybe_run_pead(now=_pd.Timestamp("2026-12-14 15:51", tz=main._ET))
+check("pead hook: close fails -> no sell row, exit stays pending for retry", _xlog == [] and main._pead_exit_done_mem is None, str(main._pead_exit_done_mem))
+_r = main._maybe_run_pead(now=_pd.Timestamp("2026-12-12 15:51", tz=main._ET))
+check("pead hook: Saturday -> inert", _r is None)
+(main.PEAD_ENABLED, main._pead_rows, main._alpaca_enabled, main._supabase_client, main._pead_entries_async,
+ main._alpaca_close_position, main._pead_log, main._post_slack_text, main._now_et_date) = _svx
+main._pead_entry_done_mem = None; main._pead_exit_done_mem = None
 
 
 print(f"\n{passed} passed, {failed} failed")
