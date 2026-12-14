@@ -427,8 +427,9 @@ Dec to date −$1,920, all-time paper −$16,309 on 1,763. Live halted since
 10/21, no live trades. By ET hour, two independent five-week windows agree
 only on the afternoon: 14:00–16:00 was −$2,272/59 then −$1,385/56 (at mid
 −$1,121 and −$1,109). 10:00 was positive at mid in both (+$2,263/166,
-+$1,672/109) but only positive realized in the second; 11:00–13:00 flipped
-sign between windows. Nothing adopted — a pre-registered afternoon cutoff is
++$1,672/109) but only positive realized in the second; 12:00 flipped sign
+(+$1,216/52 then −$1,040/32) and 11:00 lost in both but was flat at mid in
+the first. Nothing adopted — a pre-registered afternoon cutoff is
 the one candidate with out-of-window support.
 
 **Entry execution A/B — pre-registered read DONE 2026-12-13: FAIL on (c).**
@@ -467,8 +468,10 @@ event with its reaction session, z and skip reason. Deviations are logged in
 fixtures are now relative to today. 294 pass.
 
 **Swing book at week 7 (2026-12-13).** Equity $8,344 (−16.6%) vs SPY −8.7%
-and the universe equal-weight −20.4% since 10/28. Two to four names held most
-weeks; the regime gate kept it 35–60% cash. Read stays ≈ 2027-01-25.
+and the universe equal-weight −20.4% since 10/28 (on 11/8: −13.1%, −4.8%,
+−12.4%). The regime gate left it with two to four of five slots filled each
+week (42% cash now), which is why it fell less than its universe after 11/8.
+Read stays ≈ 2027-01-25.
 
 **PEAD book pre-registered 2026-11-08** — see `PEAD_BOOK.md` (S&P 100 minus
 the swing universe, z ≥ 2 reaction → buy next open, $2k slots × 5, sell 10th
