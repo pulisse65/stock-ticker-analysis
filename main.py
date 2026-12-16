@@ -3054,6 +3054,16 @@ PAPER_MORNING_HOLD_CUTOFF_ET = os.environ.get("PAPER_MORNING_HOLD_CUTOFF_ET", "1
 # worst single trade (−$154 vs −$200). One knob for paper AND live; live is
 # halted + auto-disabled, so in effect this changes paper only.
 ALPACA_TRADING_STOP_LOSS_PCT = float(os.environ.get("ALPACA_TRADING_STOP_LOSS_PCT", "15"))
+# Resting sell-stop at the broker, placed once the fill is known. Alpaca
+# accepts type=stop on single-leg options (market and limit only was the
+# old options overview; stop / stop_limit have been valid since late 2025).
+# The scan sweep stays as the backup: paper often rejects a stop with
+# "trade not found" when the contract has no print, and a stop that would
+# already be triggered is rejected. Set to 0 to keep the sweep only.
+OPTION_BROKER_STOPS = os.environ.get("OPTION_BROKER_STOPS", "1").strip().lower() not in ("0", "false", "no", "off")
+_BROKER_STOP_WORKING = {"new", "accepted", "pending_new", "accepted_for_bidding",
+                        "held", "pending_cancel", "pending_replace", "partially_filled"}
+_broker_stop_not_before: dict[str, float] = {}
 # Entry spread gate: skip the trade when the option's quoted spread exceeds
 # this % of the mid. Added after the 2026-07-20 QQQ put — the underlying
 # moved favorably but a $1.40 fill vs ~$1.00 fair at entry ate the whole
@@ -3227,6 +3237,34 @@ def _persist_order_row(row: dict[str, Any]) -> None:
         _supabase_client.table(_PURGATORY_ORDERS_TABLE).insert(row).execute()
     except Exception as exc:  # noqa: BLE001
         log.warning("Order row persist failed: %s", exc)
+
+
+def _alpaca_submit_stop_order(option_symbol: str, qty: int, stop_price: float,
+                              paper: bool = True) -> dict | None:
+    """Sell-stop for a single-leg option. Alpaca rejects it when the stop
+    is already through the market ('would immediately trigger') or, on
+    paper, when the contract has no print ('trade not found'). Callers
+    treat None as 'sweep remains the stop'."""
+    body = {
+        "symbol":         option_symbol,
+        "qty":            str(int(qty)),
+        "side":           "sell",
+        "type":           "stop",
+        "stop_price":     f"{stop_price:.2f}",
+        "time_in_force":  "day",
+    }
+    base, headers = _trading_api(paper)
+    try:
+        r = requests.post(f"{base}/v2/orders", headers=headers, json=body, timeout=15)
+        if r.status_code >= 400:
+            log.warning("Stop order rejected (%s, %s) for %s x%s @ %.2f: %s",
+                        r.status_code, "paper" if paper else "LIVE",
+                        option_symbol, qty, stop_price, r.text[:200])
+            return None
+        return r.json()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Stop order submit failed for %s: %s", option_symbol, exc)
+        return None
 
 
 def _alpaca_submit_market_order(option_symbol: str, qty: int, side: str,
@@ -3612,8 +3650,17 @@ def _maybe_place_trade_for_signal(signal: dict[str, Any]) -> dict | None:
 
     ticker = signal["ticker"]
     direction = signal["signal"]     # 'call' | 'put'
-    if direction not in TRADING_DIRECTIONS:
-        return None   # direction switched off for order placement (signals still scored)
+    # Paper and live are gated separately. Puts are off by default; the
+    # three paper exceptions (orb_ntz puts, vwap_reclaim ORCL puts,
+    # purgatory SPCX puts) never open a live leg. AAPL calls are halted
+    # on both accounts.
+    paper_ok = _paper_direction_allowed(strategy, ticker, direction)
+    live_ok = _live_direction_allowed(strategy, ticker, direction)
+    if ALPACA_PAPER:
+        if not paper_ok and not live_ok:
+            return None
+    elif not live_ok:
+        return None
     spot = float(signal["price"])
 
     contract = _select_option_contract(ticker, spot, direction)
@@ -3684,11 +3731,17 @@ def _maybe_place_trade_for_signal(signal: dict[str, Any]) -> dict | None:
 
     # Primary leg — tagged with the primary account's actual mode, so the
     # legacy ALPACA_PAPER=0 single-account setup keeps working unchanged.
-    order = _enter(paper=ALPACA_PAPER, notional=ALPACA_TRADING_NOTIONAL_USD)
+    # When the primary account is paper, a direction the paper gate rejected
+    # (a put that isn't one of the three exceptions) does not get an order
+    # even if a live pair would.
+    order = None
+    if (not ALPACA_PAPER and live_ok) or (ALPACA_PAPER and paper_ok):
+        order = _enter(paper=ALPACA_PAPER, notional=ALPACA_TRADING_NOTIONAL_USD)
 
     # Live leg — additive, only when the primary is paper (never double-fire
     # a live account) and this exact pair has been promoted to real money.
-    if (ALPACA_PAPER and _live_trading_enabled()
+    # live_ok is false for the paper-only put exceptions and for halted pairs.
+    if (ALPACA_PAPER and live_ok and _live_trading_enabled()
             and (strategy, ticker, direction) in LIVE_TRADING_PAIRS):
         halt = _live_halt_status()
         win_ok, win_why = _live_window_allows(strategy, ticker, direction, signal.get("bar_time"))
@@ -3975,6 +4028,9 @@ def _sweep_pending_positions() -> int:
             continue
         paper = bool(entry.get("paper", True))
 
+        # A resting broker stop would otherwise sell the same contracts
+        # when the hold-timer market close lands.
+        _cancel_broker_stop(entry)
         quote = _quote_snapshot(opt)
         result = _alpaca_close_position(opt, paper=paper, qty=int(qty))
         if not result:
@@ -4697,17 +4753,158 @@ def _hold_study_payload(days: int = 30, account: str = "paper", strategy: str | 
     }
 
 
-def _sweep_stop_losses() -> int:
-    """Close any open entry whose option mid has dropped more than
-    ALPACA_TRADING_STOP_LOSS_PCT below the entry fill price. Runs on every
-    scan pass (before the hold-time sweep), so worst-case reaction time is
-    one cron interval. Entries without a reconciled fill_price yet are
-    skipped — the fill reconcile runs immediately before this.
+def _option_stop_price(fill: float, stop_pct: float) -> float | None:
+    """Sell-stop price at `stop_pct` below `fill`, rounded up to the option
+    tick. A lower stop price is a looser stop, so the tick step goes up:
+    the resting order triggers at or above the 15% line, never past it."""
+    if not fill or fill <= 0 or not stop_pct or stop_pct <= 0:
+        return None
+    raw = fill * (1.0 - stop_pct / 100.0)
+    if raw <= 0:
+        return None
+    tick = _option_tick(raw)
+    px = round(math.ceil(raw / tick - 1e-9) * tick, 2)
+    return px if px > 0 else None
 
-    When no live option quote is available (paper accounts frequently get
-    none, which made this sweep silently inert during the 7/9-7/10
-    sessions — several losers closed well past the stop), the loss is
-    estimated from the underlying's move instead."""
+
+def _stop_action(fill: float, bid: float | None, ask: float | None,
+                 stop_pct: float) -> tuple[str, float | None, float | None, str]:
+    """What to do with one open option given the quote we have now.
+
+    Returns (action, loss_pct, mark, basis):
+      'market'  the price we can sell (the bid) is already through the
+                line — close now, don't wait for the next scan and don't
+                submit a stop Alpaca would reject as already triggered.
+      'rest'    bid is still above the stop price — a broker sell-stop
+                can sit there. Only when we have a real bid; paper stops
+                without a print are rejected.
+      'skip'    not through the line, and no bid to anchor a resting stop.
+    The mark used for 'market'/'rest' is the bid, not the mid. Triggering
+    on the mid waited until the executable price was already another
+    half-spread (~2 points) past the line."""
+    if not fill or fill <= 0 or not stop_pct or stop_pct <= 0:
+        return "skip", None, None, ""
+    stop_px = _option_stop_price(fill, stop_pct)
+    if bid and bid > 0:
+        loss = (fill - bid) / fill * 100.0
+        # Bid at or through the (tick-rounded) stop is already unsellable
+        # as a resting order — Alpaca rejects a stop that would trigger
+        # immediately — so close at market instead of leaving a gap.
+        if loss >= stop_pct or (stop_px is not None and bid <= stop_px):
+            return "market", loss, bid, "option_bid"
+        return "rest", loss, bid, "option_bid"
+    if ask and ask > 0:
+        loss = (fill - ask) / fill * 100.0
+        if loss >= stop_pct or (stop_px is not None and ask <= stop_px):
+            return "market", loss, ask, "option_quote"
+        return "skip", loss, ask, "option_quote"
+    return "skip", None, None, ""
+
+
+def _broker_stop_info(entry: dict) -> dict:
+    raw = entry.get("raw") if isinstance(entry.get("raw"), dict) else {}
+    info = raw.get("broker_stop")
+    return info if isinstance(info, dict) else {}
+
+
+def _save_entry_raw(entry: dict, raw: dict) -> None:
+    entry["raw"] = raw
+    if _supabase_client is None or not entry.get("id"):
+        return
+    try:
+        _supabase_client.table(_PURGATORY_ORDERS_TABLE).update({"raw": raw}).eq("id", entry["id"]).execute()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("entry raw update failed for %s: %s", entry.get("id"), exc)
+
+
+def _cancel_broker_stop(entry: dict) -> None:
+    """Cancel a resting sell-stop before a market close, so the two can't
+    both sell the position. No-op when there isn't one."""
+    info = _broker_stop_info(entry)
+    oid = info.get("order_id")
+    status = (info.get("status") or "").lower()
+    if not oid or status in ("filled", "canceled", "cancelled", "expired", "rejected"):
+        return
+    if _alpaca_cancel_order(str(oid), paper=bool(entry.get("paper", True))):
+        raw = dict(entry.get("raw") or {})
+        raw["broker_stop"] = {**info, "status": "canceled", "canceled_at": _now_iso()}
+        _save_entry_raw(entry, raw)
+
+
+def _broker_stop_fill(entry: dict) -> dict | None:
+    """The Alpaca order, if our resting stop has filled."""
+    info = _broker_stop_info(entry)
+    oid = info.get("order_id")
+    if not oid:
+        return None
+    order = _alpaca_get_order(str(oid), paper=bool(entry.get("paper", True)))
+    if not order:
+        return None
+    if (order.get("status") or "").lower() == "filled":
+        return order
+    return None
+
+
+def _ensure_broker_stop(entry: dict, stop_px: float) -> None:
+    """Place a day sell-stop at stop_px if we don't already have a working
+    one. Failures back off for 60s (in memory) so a paper 'trade not found'
+    rejection isn't retried every scan."""
+    if not OPTION_BROKER_STOPS:
+        return
+    info = _broker_stop_info(entry)
+    status = (info.get("status") or "").lower()
+    if info.get("order_id") and status in _BROKER_STOP_WORKING:
+        return
+    eid = str(entry.get("id") or "")
+    if eid and time.time() < _broker_stop_not_before.get(eid, 0):
+        return
+    opt = entry.get("option_symbol")
+    qty = int(entry.get("qty") or 1)
+    if not opt or qty <= 0:
+        return
+    order = _alpaca_submit_stop_order(opt, qty, stop_px, paper=bool(entry.get("paper", True)))
+    if not order:
+        if eid:
+            _broker_stop_not_before[eid] = time.time() + 60
+        return
+    raw = dict(entry.get("raw") or {})
+    raw["broker_stop"] = {
+        "order_id": order.get("id"),
+        "stop_price": stop_px,
+        "status": order.get("status"),
+        "at": _now_iso(),
+    }
+    _save_entry_raw(entry, raw)
+    if eid:
+        _broker_stop_not_before.pop(eid, None)
+    log.info("%s BROKER STOP resting: %s %s @ %.2f (order %s)",
+             "Paper" if entry.get("paper", True) else "LIVE",
+             entry.get("signal_ticker"), opt, stop_px, order.get("id"))
+
+
+def _sweep_stop_losses() -> int:
+    """Close any open entry whose option is ALPACA_TRADING_STOP_LOSS_PCT
+    or more below the entry fill.
+
+    Two layers, because neither one covers every failure:
+      1. A resting broker sell-stop at the 15% line, placed once the fill
+         is known. Alpaca watches it continuously, including while this
+         process is between cron ticks. Single-leg option stops are a
+         supported order type; stop-limit is not used, because a gap
+         through the limit would leave the position open.
+      2. This sweep, every scan. It market-sells immediately when the bid
+         is already through the line (the broker stop is missing, was
+         rejected, or hasn't elected yet) and is the only stop when the
+         broker rejects the order — common on paper when the contract has
+         no print. The trigger is the bid, not the mid, so we don't wait
+         until the price we can actually sell is another half-spread past
+         the line.
+
+    Entries without a reconciled fill_price yet are skipped — the fill
+    reconcile runs immediately before this. When no option quote is
+    available the loss is estimated from the underlying's move instead
+    (that path has no bid, so it only market-exits; it does not rest a
+    stop)."""
     if not ALPACA_TRADING_ENABLED or not _alpaca_enabled():
         return 0
     if ALPACA_TRADING_STOP_LOSS_PCT <= 0:
@@ -4726,21 +4923,45 @@ def _sweep_stop_losses() -> int:
         if not opt or fill is None or fill <= 0:
             continue
 
+        filled_stop = _broker_stop_fill(entry)
+        if filled_stop:
+            _start_shadow_tracking(entry, fill, None)
+            _start_hold_study_tracking(entry, fill)
+            _persist_exit_row(entry, filled_stop, {
+                "exit_reason": "stop_loss", "stop_basis": "broker_stop",
+                "entry_fill": fill,
+                "stop_price": _broker_stop_info(entry).get("stop_price"),
+                **filled_stop,
+            })
+            n_stopped += 1
+            log.info("%s STOP-LOSS EXIT (broker stop filled): %s %s %s x%s",
+                     "Paper" if entry.get("paper", True) else "LIVE",
+                     entry["signal_ticker"], entry["signal_direction"], opt, qty)
+            if (filled_stop.get("status") or "").lower() != "no_position":
+                handled |= _attribute_sibling_exits(entry, open_entries, filled_stop, None, "stop_loss")
+                if not entry.get("paper", True):
+                    _post_slack_text(f"🛑 *LIVE STOP-LOSS* — {entry['signal_ticker']} "
+                                     f"{entry['signal_direction'].upper()} ({opt}) broker stop filled.")
+            continue
+
         q = _alpaca_get_option_latest_quote(opt) or {}
-        ap, bp = q.get("ap"), q.get("bp")
-        stop_basis = "option_quote"
+        ap, bp = _safe_float(q.get("ap")), _safe_float(q.get("bp"))
         quote = None
-        if isinstance(ap, (int, float)) and ap > 0:
-            mid = (float(ap) + float(bp)) / 2 if (isinstance(bp, (int, float)) and bp > 0) else float(ap)
-            loss_pct = (fill - mid) / fill * 100.0
-            have_bid = isinstance(bp, (int, float)) and bp > 0
+        action = "skip"
+        loss_pct = mid = None
+        stop_basis = "option_quote"
+        if ap and ap > 0:
+            have_bid = bool(bp and bp > 0)
+            mid_q = (ap + bp) / 2 if have_bid else ap
             quote = {
-                "bid":        float(bp) if have_bid else None,
-                "ask":        float(ap),
-                "mid":        round(mid, 4),
-                "spread_pct": round((float(ap) - float(bp)) / mid * 100.0, 2) if (have_bid and mid > 0) else None,
+                "bid":        bp if have_bid else None,
+                "ask":        ap,
+                "mid":        round(mid_q, 4),
+                "spread_pct": round((ap - bp) / mid_q * 100.0, 2) if (have_bid and mid_q > 0) else None,
                 "at":         _now_iso(),
             }
+            action, loss_pct, mid, stop_basis = _stop_action(
+                fill, bp if have_bid else None, ap, ALPACA_TRADING_STOP_LOSS_PCT)
         else:
             if und_closes is None:
                 und_closes = _latest_underlying_closes(
@@ -4750,16 +4971,23 @@ def _sweep_stop_losses() -> int:
                 continue
             loss_pct, mid = est
             stop_basis = "underlying_est"
+            action = "market" if loss_pct >= ALPACA_TRADING_STOP_LOSS_PCT else "skip"
 
         # Stop-rule study: keep the option's quote path on the entry row so any
         # stop threshold can be evaluated against real prices later.
         if quote:
             _append_quote_sample(entry, quote)
 
-        if loss_pct < ALPACA_TRADING_STOP_LOSS_PCT:
+        if action == "rest":
+            stop_px = _option_stop_price(fill, ALPACA_TRADING_STOP_LOSS_PCT)
+            if stop_px:
+                _ensure_broker_stop(entry, stop_px)
+            continue
+        if action != "market" or loss_pct is None or mid is None:
             continue
 
         paper = bool(entry.get("paper", True))
+        _cancel_broker_stop(entry)
         result = _alpaca_close_position(opt, paper=paper, qty=int(entry.get("qty") or 1))
         if not result:
             continue
@@ -4769,6 +4997,7 @@ def _sweep_stop_losses() -> int:
                                           "stop_basis": stop_basis,
                                           "loss_pct_at_trigger": round(loss_pct, 2),
                                           "entry_fill": fill, "mid_at_trigger": round(mid, 4),
+                                          "stop_price": _option_stop_price(fill, ALPACA_TRADING_STOP_LOSS_PCT),
                                           **({"quote_at_submit": quote} if quote else {}),
                                           **(result or {})})
         n_stopped += 1
@@ -5401,7 +5630,7 @@ def _live_window_allows(strategy: str, ticker: str, direction: str,
 # AVGO:put added 2026-08-13: 36.4% wr on n=11 honest-scored, net -0.066 —
 # both AVGO sides now benched; the name chops through purgatory's levels.
 PURGATORY_DISABLED_PAIRS = _parse_manual_disabled_pairs(
-    os.environ.get("PURGATORY_DISABLED_PAIRS", "AVGO:call,AVGO:put")
+    os.environ.get("PURGATORY_DISABLED_PAIRS", "AVGO:call,AVGO:put,AAPL:call")
 )
 
 # Pairs promoted to the live (real-money) account, e.g. "purgatory:TSLA:call".
@@ -5495,8 +5724,9 @@ def _get_disabled_pairs() -> set[tuple[str, str, str]]:
     if now - last_ts < _DISABLED_CACHE_TTL:
         return last_val
     if _supabase_client is None:
-        _disabled_pairs_cache = (now, set(PURGATORY_DISABLED_PAIRS))
-        return set(PURGATORY_DISABLED_PAIRS)
+        disabled = set(PURGATORY_DISABLED_PAIRS) | set(_HALTED_PAIRS)
+        _disabled_pairs_cache = (now, disabled)
+        return set(disabled)
     try:
         since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
         rows = _page_all(lambda: (
@@ -5508,8 +5738,9 @@ def _get_disabled_pairs() -> set[tuple[str, str, str]]:
         ))
     except Exception as exc:  # noqa: BLE001
         log.warning("Disabled-pairs query failed: %s", exc)
-        _disabled_pairs_cache = (now, set(PURGATORY_DISABLED_PAIRS))
-        return set(PURGATORY_DISABLED_PAIRS)
+        disabled = set(PURGATORY_DISABLED_PAIRS) | set(_HALTED_PAIRS)
+        _disabled_pairs_cache = (now, disabled)
+        return set(disabled)
 
     buckets: dict[tuple[str, str, str], list[dict]] = {}
     for r in rows:
@@ -5530,6 +5761,7 @@ def _get_disabled_pairs() -> set[tuple[str, str, str]]:
             disabled.add(key)
 
     disabled |= PURGATORY_DISABLED_PAIRS
+    disabled |= _HALTED_PAIRS
     _disabled_pairs_cache = (now, disabled)
     return disabled
 
@@ -5769,29 +6001,89 @@ def _parse_strategy_csv(env_name: str, default: tuple[str, ...] | set[str]) -> s
 
 # Raw ORB dropped from the default roster 7/16: 17% wr on its 30d record
 # while ORB-NTZ (break + retest) ran 50% — the retest variant supersedes it.
-# Re-enable anytime via STRATEGIES_ENABLED.
-_DEFAULT_ENABLED = tuple(k for k in _ALL_STRATEGIES if k != "orb")
+# 2026-12-16: ema_pullback, vwap_reversion, bb_squeeze and market_wave are
+# off the paper roster (detectors don't run). vwap_reclaim stays enabled
+# but only ORCL puts fire (see _signal_suppressed). Re-enable a name via
+# STRATEGIES_ENABLED — that env replaces this default entirely.
+_DEFAULT_DISABLED = {"orb", "ema_pullback", "vwap_reversion", "bb_squeeze", "market_wave"}
+_DEFAULT_ENABLED = tuple(k for k in _ALL_STRATEGIES if k not in _DEFAULT_DISABLED)
 STRATEGIES_ENABLED = _parse_strategy_csv("STRATEGIES_ENABLED", _DEFAULT_ENABLED)
-STRATEGIES_TRADING = _parse_strategy_csv("STRATEGIES_TRADING", {"purgatory"}) & STRATEGIES_ENABLED
+# Paper orders: purgatory (calls, plus the SPCX put exception), pd_level
+# calls, orb_ntz (calls, plus puts), and vwap_reclaim (ORCL puts only).
+# STRATEGIES_TRADING on Render replaces this set entirely.
+STRATEGIES_TRADING = _parse_strategy_csv(
+    "STRATEGIES_TRADING", {"purgatory", "pd_level", "orb_ntz", "vwap_reclaim"}) & STRATEGIES_ENABLED
 
 
 def _parse_direction_csv(env_name: str = "TRADING_DIRECTIONS") -> set[str]:
-    """Which signal directions may place orders (paper and live alike):
-    "call", "put" or "call,put" (default). Signals of a switched-off
-    direction are still detected, scored and shown — they just never
-    become positions. Added 2026-10-21 after the 90-day read: purgatory
-    puts −$7.3k vs calls +$3.4k, and puts lose under every stop rule."""
+    """Which signal directions may place orders. Default is calls only.
+    Signals of a switched-off direction are still detected and scored —
+    they just never become positions, except the paper-only put exceptions
+    in _paper_direction_allowed. Puts were the 90-day loser (purgatory
+    puts −$7.3k vs calls +$3.4k) and lose under every stop rule.
+    An unset or all-unknown value falls back to calls, not to both:
+    a bad env must not turn puts back on."""
     raw = os.environ.get(env_name, "").strip().lower()
     if not raw:
-        return {"call", "put"}
+        return {"call"}
     vals = {x.strip() for x in raw.split(",") if x.strip()}
     unknown = vals - {"call", "put"}
     if unknown:
         log.warning("%s contains unknown directions %s — ignored", env_name, sorted(unknown))
-    return (vals & {"call", "put"}) or {"call", "put"}
+    return (vals & {"call", "put"}) or {"call"}
 
 
 TRADING_DIRECTIONS = _parse_direction_csv()
+
+# Hard halt. Applied on top of PURGATORY_DISABLED_PAIRS and the auto-disable
+# window, so an env override of the pair list cannot re-open it. Re-enable
+# is a code change. AAPL calls were the live pair and are halted.
+_HALTED_PAIRS = {("purgatory", "AAPL", "call")}
+
+
+def _paper_direction_allowed(strategy: str, ticker: str, direction: str) -> bool:
+    """Paper orders only. Puts are off unless listed here, and two strategies
+    stay narrowed even when TRADING_DIRECTIONS includes put:
+      orb_ntz puts (any ticker), vwap_reclaim ORCL puts, purgatory SPCX puts.
+    vwap_reclaim is otherwise off (no calls, no other puts). Live never uses
+    this function — those three puts are paper-only."""
+    if (strategy, ticker, direction) in _HALTED_PAIRS:
+        return False
+    if strategy not in STRATEGIES_TRADING:
+        return False
+    if strategy == "vwap_reclaim":
+        return direction == "put" and ticker.upper() == "ORCL"
+    if strategy == "purgatory" and direction == "put":
+        return ticker.upper() == "SPCX"
+    if strategy == "orb_ntz" and direction == "put":
+        return True
+    return direction in TRADING_DIRECTIONS
+
+
+def _live_direction_allowed(strategy: str, ticker: str, direction: str) -> bool:
+    """Live orders follow TRADING_DIRECTIONS only. The paper put exceptions
+    and the vwap_reclaim / purgatory-put narrowing do not open a live leg."""
+    if (strategy, ticker, direction) in _HALTED_PAIRS:
+        return False
+    if direction not in TRADING_DIRECTIONS:
+        return False
+    if strategy == "vwap_reclaim":
+        return False
+    if strategy == "purgatory" and direction == "put":
+        return False
+    return strategy in STRATEGIES_TRADING
+
+
+def _signal_suppressed(sig: dict[str, Any]) -> bool:
+    """Drop a signal before alert/persist. vwap_reclaim is off except ORCL
+    puts; halted pairs never alert. Other put signals still score — they
+    just don't trade (see _paper_direction_allowed)."""
+    strategy, ticker, direction = sig.get("strategy"), sig.get("ticker"), sig.get("signal")
+    if (strategy, ticker, direction) in _HALTED_PAIRS:
+        return True
+    if strategy == "vwap_reclaim" and not (direction == "put" and str(ticker or "").upper() == "ORCL"):
+        return True
+    return False
 
 # --- Strategy kill gate (auto-mute) ---
 #
@@ -5891,7 +6183,7 @@ def _get_muted_strategies() -> dict[str, dict[str, Any]]:
         wins = sum(1 for r in g if r.get("outcome") == "win")
         wr = wins / n * 100.0
         f15 = [float(r["favorable_15m"]) for r in g if r.get("favorable_15m") is not None]
-        net = (sum(f15) / len(f15) - SIGNAL_SPREAD_COST_PCT) if f15 else None
+        net = (sum(f15) / len(f15) - _signal_round_trip_cost_pct()) if f15 else None
         if _breaches_kill_gate(n, wr, net):
             muted[k] = {"n": n, "win_rate_pct": round(wr, 1),
                         "net_avg_f15": round(net, 3) if net is not None else None}
@@ -5947,6 +6239,53 @@ ORB_NTZ_REQUIRE_TREND = os.environ.get("ORB_NTZ_REQUIRE_TREND", "").strip() in (
 # a liquid ATM option's bid/ask crossed twice, delta-adjusted; wider-spread
 # names cost more, so this default is deliberately on the punitive side.
 SIGNAL_SPREAD_COST_PCT = float(os.environ.get("SIGNAL_SPREAD_COST_PCT", "0.05"))
+# Regulatory round-trip on a long option, same units (percent of the
+# underlying, delta-adjusted). Alpaca's option commission is $0. OCC
+# clearing is $0.02/contract and the options regulatory fee is about
+# $0.02/contract, both charged per side → ~$0.08 round trip. On a
+# reference ATM contract (premium $1.50, spot $150, delta 0.5, leverage
+# ≈ 50) that is $0.08 / $150 / 50 ≈ 0.001% of the underlying. Small next
+# to the spread and the ±0.10 win/flat band; included so the label matches
+# a real ticket instead of a frictionless print.
+SIGNAL_FEE_COST_PCT = float(os.environ.get("SIGNAL_FEE_COST_PCT", "0.001"))
+# Outcome rule id stored on purgatory_signals.meta so rows scored as
+# "best favourable print inside 30 minutes" can be relabeled to the
+# 15-minute exit without a schema change.
+_OUTCOME_RULE = "hold15_spread_fee"
+_OUTCOME_WIN_ABOVE = 0.10    # net % of underlying; strictly above → win
+_OUTCOME_FLAT_ABOVE = -0.10  # net % above this (and not a win) → flat
+
+
+def _signal_round_trip_cost_pct() -> float:
+    """Spread + regulatory fees, in percent of the underlying."""
+    return SIGNAL_SPREAD_COST_PCT + SIGNAL_FEE_COST_PCT
+
+
+def _classify_hold_outcome(favorable_15m: float | None,
+                           spread_pct: float | None = None,
+                           fee_pct: float | None = None) -> str | None:
+    """Win/flat/loss for a 15-minute exit, net of the option spread and
+    fees. None when the +15m price is missing — callers must not fall
+    back to an earlier or later horizon (that best-of-30 rule is what
+    inflated the leaderboard)."""
+    if favorable_15m is None:
+        return None
+    spread = SIGNAL_SPREAD_COST_PCT if spread_pct is None else spread_pct
+    fee = SIGNAL_FEE_COST_PCT if fee_pct is None else fee_pct
+    net = float(favorable_15m) - spread - fee
+    if net > _OUTCOME_WIN_ABOVE:
+        return "win"
+    if net > _OUTCOME_FLAT_ABOVE:
+        return "flat"
+    return "loss"
+
+
+def _outcome_win_def() -> str:
+    return (
+        "15-minute underlying move, net of the option spread "
+        f"({SIGNAL_SPREAD_COST_PCT:g}%) and regulatory fees "
+        f"({SIGNAL_FEE_COST_PCT:g}%), clears +0.10%"
+    )
 
 
 def _parse_hhmm_to_mins(s: str, default_mins: int) -> int:
@@ -6689,11 +7028,25 @@ def _backfill_outcomes_for_matured_signals() -> int:
     Scoring anchors at `alerted_at` (falling back to `bar_time` for legacy
     rows) with entry = the first 1-min close at/after the anchor — the
     price a trader acting on the alert could actually get, not the
-    bar-close price the detector saw. The outcome is classified net of
-    SIGNAL_SPREAD_COST_PCT so win rates approximate tradeable P&L; the
-    stored favorable_* values stay gross (they're market measurements).
+    bar-close price the detector saw.
 
-    Returns the number of signals back-filled in this pass."""
+    The outcome mirrors a real ticket: exit at +15 minutes (the hold),
+    net of the option bid/ask spread and regulatory fees. It is NOT the
+    best favourable print inside 30 minutes — that rule marked a win
+    whenever price ticked the right way and then gave it back, which is
+    why the leaderboard ran ~66% while fills ran ~16%. The stored
+    favorable_* values stay gross (they're market measurements). A missing
+    +15m print leaves outcome null so the next pass can retry; earlier
+    horizons are not a substitute.
+
+    Also relabels already-scored rows that still carry the old rule, so
+    the leaderboard and the auto-disable gate (both read `outcome`) pick
+    up the 15-minute definition without waiting for the window to age out.
+    favorable_15m itself is unchanged, so the auto-disable average-move
+    leg (−0.20%) is the same number it was.
+
+    Returns the number of signals newly scored this pass (relabels are
+    extra and not included)."""
     if _supabase_client is None or not _alpaca_enabled():
         return 0
 
@@ -6801,15 +7154,11 @@ def _backfill_outcomes_for_matured_signals() -> int:
                 fav = move_pct if side == "call" else -move_pct
                 favorables[f"favorable_{h}m"] = fav
 
-        # Overall outcome based on best favorable across horizons, net of
-        # the estimated round-trip spread cost — a "win" should mean a
-        # trade that would have paid after crossing the spread twice.
-        valid = [v for v in favorables.values() if v is not None]
-        if not valid:
-            # Not enough data yet — leave outcome null, try again next scan
+        # +15m only. A missing print is retried next pass — do not promote
+        # the best of the other horizons into a win.
+        outcome = _classify_hold_outcome(favorables.get("favorable_15m"))
+        if outcome is None:
             continue
-        best_net = max(valid) - SIGNAL_SPREAD_COST_PCT
-        outcome = "win" if best_net > 0.10 else ("flat" if best_net > -0.10 else "loss")
 
         # Slippage diagnostic: favorable-direction move between the bar
         # close the detector saw and the first tradeable price. Positive =
@@ -6817,6 +7166,7 @@ def _backfill_outcomes_for_matured_signals() -> int:
         raw_slip = (exec_price - signal_price) / signal_price * 100.0
         slippage_pct = raw_slip if side == "call" else -raw_slip
 
+        meta = s.get("meta") if isinstance(s.get("meta"), dict) else {}
         try:
             _supabase_client.table(_PURGATORY_SIGNALS_TABLE).update({
                 **favorables,
@@ -6825,12 +7175,62 @@ def _backfill_outcomes_for_matured_signals() -> int:
                 "entry_exec_price":   exec_price,
                 "entry_slippage_pct": round(slippage_pct, 4),
                 "spread_cost_pct":    SIGNAL_SPREAD_COST_PCT,
+                "meta":               {**meta, "outcome_rule": _OUTCOME_RULE,
+                                       "fee_cost_pct": SIGNAL_FEE_COST_PCT},
             }).eq("id", s["id"]).execute()
             n_backfilled += 1
         except Exception as exc:  # noqa: BLE001
             log.warning("Outcome update failed for signal %s: %s", s.get("id"), exc)
 
+    try:
+        n_relabeled = _relabel_stored_outcomes()
+        if n_relabeled:
+            log.info("Outcome relabel: %d signal(s) moved to the 15-minute rule", n_relabeled)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Outcome relabel failed: %s", exc)
+
     return n_backfilled
+
+
+def _relabel_stored_outcomes(limit: int = 40) -> int:
+    """Rewrite outcome on rows scored before _OUTCOME_RULE, using the
+    favorable_15m already stored. Gross favorables are not touched. Rows
+    with no +15m print are left alone (their old label stands). Bounded
+    per pass so a full history catch-up doesn't stall the scan."""
+    if _supabase_client is None:
+        return 0
+    try:
+        res = (
+            _supabase_client.table(_PURGATORY_SIGNALS_TABLE)
+            .select("id, outcome, favorable_15m, meta")
+            .not_.is_("outcome", "null")
+            .not_.is_("favorable_15m", "null")
+            .is_("meta->outcome_rule", "null")
+            .order("bar_time", desc=True)
+            .limit(limit)
+            .execute()
+        )
+        rows = list(res.data or [])
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Outcome relabel query failed: %s", exc)
+        return 0
+    n = 0
+    for s in rows:
+        outcome = _classify_hold_outcome(_safe_float(s.get("favorable_15m")))
+        if outcome is None:
+            continue
+        meta = s.get("meta") if isinstance(s.get("meta"), dict) else {}
+        try:
+            _supabase_client.table(_PURGATORY_SIGNALS_TABLE).update({
+                "outcome": outcome,
+                "meta": {**meta, "outcome_rule": _OUTCOME_RULE,
+                         "fee_cost_pct": SIGNAL_FEE_COST_PCT,
+                         "relabeled_from": s.get("outcome")},
+            }).eq("id", s["id"]).execute()
+            n += 1
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Outcome relabel failed for %s: %s", s.get("id"), exc)
+    return n
 
 
 # --- Plan-based scoring (strategies that ship their own exit plan) ---
@@ -6881,8 +7281,10 @@ def _simulate_signal_plan(side: str, entry: float, stop: float, target: float,
         exit_reason = "eod"
         exit_t = bars[-1]["t"]
     pct = fav * (exit_price - entry) / entry * 100.0
-    net = pct - SIGNAL_SPREAD_COST_PCT
-    outcome = "win" if net > 0.10 else ("flat" if net > -0.10 else "loss")
+    # Same spread + fee haircut as the 15-minute label. The exit itself
+    # is still this strategy's own stop/target/EOD, not a 15-minute hold.
+    net = pct - _signal_round_trip_cost_pct()
+    outcome = "win" if net > _OUTCOME_WIN_ABOVE else ("flat" if net > _OUTCOME_FLAT_ABOVE else "loss")
     return {
         "outcome":     outcome,
         "exit_reason": exit_reason,
@@ -7141,6 +7543,8 @@ def _fire_signal(sig: dict[str, Any]) -> bool:
     auto-trade hook (self-gated on STRATEGIES_TRADING), in-memory ring
     buffer, Supabase persist. Returns True if the signal alerted."""
     t = sig["ticker"]
+    if _signal_suppressed(sig):
+        return False
     if not _passes_common_strategy_filters(sig):
         return False
     # Dedupe by (strategy, ticker, signal-type, bar_time)
@@ -7544,6 +7948,11 @@ _TICKER_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
 # this service be the source of daily_predictions rows instead of the
 # Task-Scheduler box. Secrets live in env only and are never echoed: the
 # probe below reports host/status/ticker, nothing else.
+# Off by default (2026-12-16). The Mac runner and this ingest endpoint are
+# a measurement feed, not orders; turning it off stops new rows. Set
+# BULLSEYE_ENABLED=1 to accept batches again. Already-stored rows stay
+# readable at GET /purgatory/external-predictions.
+BULLSEYE_ENABLED = os.environ.get("BULLSEYE_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
 BULLSEYE_API_URL = os.environ.get("BULLSEYE_API_URL", "").strip().rstrip("/")
 # Either name works: BULLSEYE_API_KEY was the name first suggested to the owner.
 BULLSEYE_API_TOKEN = (os.environ.get("BULLSEYE_API_TOKEN", "") or os.environ.get("BULLSEYE_API_KEY", "")).strip()
@@ -7775,9 +8184,10 @@ def _fetch_daily_closes(tickers: list[str], start: date, end_exclusive: date) ->
 def _score_matured_daily_predictions(force: bool = False) -> int:
     """Score rows whose target session has completed. Throttled to one
     pass per 30 min (the data only changes once a day). Returns rows
-    scored this pass."""
+    scored this pass. No-op while Bullseye ingestion is off — already
+    stored rows are left as they are."""
     global _daily_pred_last_score_at
-    if _supabase_client is None:
+    if not BULLSEYE_ENABLED or _supabase_client is None:
         return 0
     if not force and (time.time() - _daily_pred_last_score_at) < _DAILY_PRED_SCORE_INTERVAL_S:
         return 0
@@ -7960,6 +8370,8 @@ def purgatory_external_predictions_post(batch: _ExternalPredictionBatch, request
     source = batch.source.strip().lower()
     if source not in _EXTERNAL_PREDICTION_SOURCES:
         raise HTTPException(400, f"Unknown source '{source}'. Allowed: {sorted(_EXTERNAL_PREDICTION_SOURCES)}")
+    if source == "bullseye" and not BULLSEYE_ENABLED:
+        raise HTTPException(503, "Bullseye ingestion is off. Set BULLSEYE_ENABLED=1 to accept batches.")
     if not batch.predictions:
         raise HTTPException(400, "predictions is empty.")
     if len(batch.predictions) > 500:
@@ -8199,7 +8611,7 @@ def _stats_payload(days: int = 30, strategy: str | None = None):
             "flats":               flats,
             "win_rate_pct":        wins / len(bucket) * 100.0 if bucket else 0.0,
             "avg_favorable_15m":   avg_f15,
-            "avg_favorable_15m_net": (avg_f15 - SIGNAL_SPREAD_COST_PCT) if avg_f15 is not None else None,
+            "avg_favorable_15m_net": (avg_f15 - _signal_round_trip_cost_pct()) if avg_f15 is not None else None,
         })
     return {
         "days":             days,
@@ -8237,9 +8649,10 @@ def _pair_record(rows: list[dict]) -> dict[str, Any]:
     wins = sum(1 for r in rows if r.get("outcome") == "win")
     losses = sum(1 for r in rows if r.get("outcome") == "loss")
     flats = n - wins - losses
-    f15 = sorted(float(r["favorable_15m"]) - SIGNAL_SPREAD_COST_PCT
+    cost = _signal_round_trip_cost_pct()
+    f15 = sorted(float(r["favorable_15m"]) - cost
                  for r in rows if r.get("favorable_15m") is not None)
-    f30 = [float(r["favorable_30m"]) - SIGNAL_SPREAD_COST_PCT
+    f30 = [float(r["favorable_30m"]) - cost
            for r in rows if r.get("favorable_30m") is not None]
     med = None
     if f15:
@@ -8404,7 +8817,9 @@ def _leaderboard_payload(days: int = 30, min_n: int = 5):
         "days": days, "min_n": min_n,
         "n_signals": len(sig_rows), "n_pairs": len(rows),
         "spread_cost_pct": SIGNAL_SPREAD_COST_PCT,
-        "win_def": "best favourable underlying move within 30 min > +0.10% net of spread",
+        "fee_cost_pct": SIGNAL_FEE_COST_PCT,
+        "outcome_rule": _OUTCOME_RULE,
+        "win_def": _outcome_win_def(),
         "momentum_def": f"EWMA win rate (half-life {_LEADERBOARD_EWMA_HALF_LIFE} signals) minus all-time win rate",
         "rows": rows,
         "ts": _now_iso(),
@@ -8576,8 +8991,14 @@ def purgatory_status():
         },
         "slack_signal_scope":      SLACK_SIGNAL_SCOPE,
         "signal_spread_cost_pct":  SIGNAL_SPREAD_COST_PCT,
+        "signal_fee_cost_pct":     SIGNAL_FEE_COST_PCT,
+        "outcome_rule":            _OUTCOME_RULE,
+        "broker_stops":            OPTION_BROKER_STOPS,
+        "paper_put_exceptions":    ["orb_ntz:*:put", "vwap_reclaim:ORCL:put", "purgatory:SPCX:put"],
+        "halted_pairs":            [{"strategy": s, "ticker": t, "direction": d}
+                                    for s, t, d in sorted(_HALTED_PAIRS)],
         "daily_predictions": {
-            "enabled":       bool(EXTERNAL_SIGNAL_TOKEN) and _supabase_client is not None,
+            "enabled":       BULLSEYE_ENABLED and bool(EXTERNAL_SIGNAL_TOKEN) and _supabase_client is not None,
             "sources":       sorted(_EXTERNAL_PREDICTION_SOURCES),
             "horizon_bdays": DAILY_PRED_HORIZON_BDAYS,
             "buy_pct":       DAILY_PRED_BUY_PCT,
@@ -8769,7 +9190,7 @@ def _compute_daily_retro(date_str: str) -> dict[str, Any] | None:
         f15 = b.pop("_f15")
         avg_f15 = (sum(f15) / len(f15)) if f15 else None
         b["avg_favorable_15m"] = avg_f15
-        b["avg_favorable_15m_net"] = (avg_f15 - SIGNAL_SPREAD_COST_PCT) if avg_f15 is not None else None
+        b["avg_favorable_15m_net"] = (avg_f15 - _signal_round_trip_cost_pct()) if avg_f15 is not None else None
 
     # Daily P&L estimate — sum of favorables (in %), summed over scored
     # signals. A positive sum means hypothetical net-positive day if you
@@ -8871,7 +9292,7 @@ def _post_daily_retro_to_slack(summary: dict[str, Any]) -> bool:
         {"type": "section", "fields": [
             {"type": "mrkdwn", "text": f"*Total signals*\n{summary['total_signals']}"},
             {"type": "mrkdwn", "text": f"*Signal outcomes (label)*\n🟢 {summary['wins']} W · 🔴 {summary['losses']} L · ⚫ {summary['flats']} flat" + (f" · ⏳ {summary['pending']}" if summary["pending"] else "")},
-            {"type": "mrkdwn", "text": f"*Signal label wr (30-min best, not fills)*\n{win_rate}"},
+            {"type": "mrkdwn", "text": f"*Signal label wr (15-min exit, not fills)*\n{win_rate}"},
             {"type": "mrkdwn", "text": f"*Avg favorable @ +15m*\n{avg_fav}"},
             {"type": "mrkdwn", "text": f"*Expected total move*\n{pnl_emoji} {pnl_str} sum @ +15m"},
         ]},
@@ -9186,7 +9607,7 @@ def _compute_weekly_retro(dates: list[str]) -> dict[str, Any] | None:
         return {
             "n": len(group), "wins": wins, "losses": losses, "flats": flats,
             "win_rate_pct": (wins / scored * 100.0) if scored else None,
-            "avg_favorable_15m_net": (avg - SIGNAL_SPREAD_COST_PCT) if avg is not None else None,
+            "avg_favorable_15m_net": (avg - _signal_round_trip_cost_pct()) if avg is not None else None,
         }
 
     per_strategy = {
@@ -9275,7 +9696,7 @@ def _post_weekly_retro_to_slack(w: dict[str, Any]) -> bool:
             f"💰 *Real P&L*  {pnl_emoji} *${p['total']:+,.2f}* · {p['trades']} trades · "
             f"{p['wins']} wins · ⛔ {p.get('stopped', 0)} stopped\n{fills_line}\n{day_str}"}},
         {"type": "section", "text": {"type": "mrkdwn",
-            "text": "*Signal scoreboard* (30-min-best label, not fills)\n" + ("\n".join(strat_lines) or "no signals")}},
+            "text": "*Signal scoreboard* (15-min exit label, not fills)\n" + ("\n".join(strat_lines) or "no signals")}},
     ]
     if dir_parts:
         blocks.append({"type": "context", "elements": [{"type": "mrkdwn",
@@ -10086,6 +10507,10 @@ PEAD_HOLD_SESSIONS = max(1, int(os.environ.get("PEAD_HOLD_SESSIONS", "10")))
 PEAD_Z_MIN = float(os.environ.get("PEAD_Z_MIN", "2.0"))
 PEAD_ENTRY_AFTER_ET = "09:35"
 PEAD_EXIT_AFTER_ET = "15:50"
+# Positions whose exit_session is already in the past sell on the next
+# weekday pass at/after the open. Waiting again for 15:50 is how a missed
+# close (the 2026-11-09 → 12-11 crash, or a holiday) held TGT past 12/3.
+PEAD_OVERDUE_AFTER_ET = "09:30"
 _PEAD_TABLE = "pead_trades"
 _PEAD_REGISTERED_AT = "2026-11-08"
 _PEAD_SIGMA_WINDOW = 60
@@ -10098,6 +10523,7 @@ _pead_lock = threading.Lock()
 _pead_thread_lock = threading.Lock()
 _pead_entry_done_mem: str | None = None
 _pead_exit_done_mem: str | None = None
+_pead_overdue_done_mem: str | None = None
 _pead_error_notified_day: str | None = None
 _pead_candidates_cache: dict[str, Any] = {}
 
@@ -10117,8 +10543,8 @@ def _pead_session_key(d=None) -> str:
 
 def _pead_next_session(d, n: int = 1):
     """n weekdays after d (holidays ignored: a closed exit day just means
-    the exit fires on the next open session, since exits run on
-    exit_session <= today)."""
+    the exit fires on the next open session — overdue positions sell at
+    the next pass after 09:30 ET, not at the next 15:50)."""
     cur = d
     for _ in range(n):
         cur = cur + timedelta(days=1)
@@ -10358,8 +10784,27 @@ def _pead_run_entries(dry_run: bool = True, force: bool = False) -> dict[str, An
                 "open_before": sorted(r["symbol"] for r in open_rows), "slots": slots, "actions": actions, "placed": placed}
 
 
-def _pead_run_exits(dry_run: bool = True) -> dict[str, Any]:
-    """Sell every open position whose exit_session <= today (paper)."""
+def _pead_due_positions(rows: list[dict], today_key: str, *, include_today: bool) -> list[dict]:
+    """Open buys whose exit_session has arrived. include_today=False is the
+    overdue set (exit_session strictly before today) — those sell at the
+    next open, not at the next 15:50. A missing exit_session is not due."""
+    out = []
+    for r in _pead_open_positions(rows):
+        exit_s = r.get("exit_session") or "9999"
+        if include_today:
+            if exit_s <= today_key:
+                out.append(r)
+        elif exit_s < today_key:
+            out.append(r)
+    return out
+
+
+def _pead_run_exits(dry_run: bool = True, *, include_today: bool = True,
+                    mark_session_done: bool = True) -> dict[str, Any]:
+    """Sell open positions that are due (paper). include_today=False sells
+    only positions whose exit date has already passed. mark_session_done
+    is False for that morning pass so a later 15:50 pass can still sell
+    positions whose exit_session is today."""
     if not _alpaca_enabled():
         raise HTTPException(503, "Alpaca keys missing.")
     global _pead_exit_done_mem
@@ -10368,7 +10813,7 @@ def _pead_run_exits(dry_run: bool = True) -> dict[str, Any]:
         rows = _pead_rows()
         if rows is None:
             raise HTTPException(503, "pead_trades could not be read; no exits (fail closed).")
-        due = [r for r in _pead_open_positions(rows) if (r.get("exit_session") or "9999") <= key]
+        due = _pead_due_positions(rows, key, include_today=include_today)
         placed = []
         if not dry_run:
             ts = _now_iso()
@@ -10380,10 +10825,13 @@ def _pead_run_exits(dry_run: bool = True) -> dict[str, Any]:
                            "parent_id": r["id"], "reason": "hold complete" if res.get("status") != "no_position" else "no position at Alpaca",
                            "alpaca_order_id": res.get("id"), "alpaca_status": res.get("status"), "raw": {"order": res}})
                 placed.append({"symbol": r["symbol"], "qty": r.get("qty"), "status": res.get("status"), "parent_id": r["id"]})
-            if len(placed) == len(due):
+            if mark_session_done and len(placed) == len(due):
                 _pead_exit_done_mem = key
             _WIDGET_CACHE.pop(("pead", "status"), None)
-        return {"dry_run": dry_run, "session": key, "due": [{"symbol": r["symbol"], "qty": r.get("qty"), "exit_session": r.get("exit_session")} for r in due], "placed": placed}
+        return {"dry_run": dry_run, "session": key,
+                "include_today": include_today,
+                "due": [{"symbol": r["symbol"], "qty": r.get("qty"), "exit_session": r.get("exit_session")} for r in due],
+                "placed": placed}
 
 
 def _pead_notify_error_once(msg: str) -> None:
@@ -10420,12 +10868,14 @@ def _pead_entries_async() -> bool:
 
 def _maybe_run_pead(now=None) -> dict | None:
     """Scan-loop hook. Inert unless PEAD_ENABLED. Entries once per session
-    at/after 09:35 ET (background thread); exits at/after 15:50 ET. `now`
-    (ET timestamp) is injectable so tests can exercise both time gates."""
+    at/after 09:35 ET (background thread). Exits: positions whose
+    exit_session is already past sell on the next weekday pass at/after
+    09:30 ET; positions due today still wait for 15:50 ET. `now` (ET
+    timestamp) is injectable so tests can exercise the gates."""
     # Without this `global`, the assignment below makes the name local and the
     # exit check raises UnboundLocalError on every pass at/after 15:50 ET —
     # which silently skipped every exit from 2026-11-09 to 2026-12-11.
-    global _pead_exit_done_mem
+    global _pead_exit_done_mem, _pead_overdue_done_mem
     if not PEAD_ENABLED or not _alpaca_enabled() or _supabase_client is None:
         return None
     now = now if now is not None else pd.Timestamp.now(tz=_ET)
@@ -10439,17 +10889,30 @@ def _maybe_run_pead(now=None) -> dict | None:
             log.warning("PEAD: ledger unreadable this pass; skipping entries (fail closed).")
         elif not done:
             out["entries_started"] = _pead_entries_async()
-    if hhmm >= PEAD_EXIT_AFTER_ET and _pead_exit_done_mem != key:
-        try:
-            res = _pead_run_exits(dry_run=False)
-            out["exits"] = res.get("placed")
-            if res.get("placed"):
-                _post_slack_text(f"📗 *PEAD BOOK* {key}: sold " + ", ".join(f"{a['qty']} {a['symbol']}" for a in res["placed"]))
-            if not res.get("due"):
-                _pead_exit_done_mem = key
-        except Exception as exc:  # noqa: BLE001
-            log.warning("PEAD exits failed: %s", exc)
-            _pead_notify_error_once(str(getattr(exc, "detail", exc)))
+    # One exit call per pass. At/after 15:50 it includes today's due
+    # positions. Earlier (from 09:30) it sells only overdue ones, and does
+    # not mark the 15:50 slot done.
+    if hhmm >= PEAD_OVERDUE_AFTER_ET:
+        include_today = hhmm >= PEAD_EXIT_AFTER_ET
+        already = (_pead_exit_done_mem == key) if include_today else (_pead_overdue_done_mem == key)
+        if not already:
+            try:
+                res = _pead_run_exits(dry_run=False, include_today=include_today,
+                                      mark_session_done=include_today)
+                placed = res.get("placed") or []
+                due = res.get("due") or []
+                out["exits"] = placed
+                if placed:
+                    _post_slack_text(f"📗 *PEAD BOOK* {key}: sold " + ", ".join(
+                        f"{a['qty']} {a['symbol']}" for a in placed))
+                if len(placed) == len(due):
+                    if include_today:
+                        _pead_exit_done_mem = key
+                    else:
+                        _pead_overdue_done_mem = key
+            except Exception as exc:  # noqa: BLE001
+                log.warning("PEAD exits failed: %s", exc)
+                _pead_notify_error_once(str(getattr(exc, "detail", exc)))
     return out or None
 
 
