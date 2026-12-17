@@ -3,9 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#0B0E11" />
+  <meta name="theme-color" content="#101E17" />
   <title>Ticker Tracker</title>
 
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32x32.png" />
   <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16x16.png" />
   <link rel="shortcut icon" href="/favicon.ico" />
@@ -14,7 +15,7 @@
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,560;9..144,650;9..144,700&family=JetBrains+Mono:wght@400;500;600&family=Nunito+Sans:ital,opsz,wght@0,6..12,400;0,6..12,500;0,6..12,600;0,6..12,700;1,6..12,400&display=swap" rel="stylesheet">
 
   <!-- Set theme before paint to avoid FOUC -->
   <script>
@@ -24,6 +25,8 @@
         const theme = (saved === "light" || saved === "dark") ? saved
           : (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
         document.documentElement.dataset.theme = theme;
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute("content", theme === "light" ? "#F4EFE3" : "#101E17");
       } catch (e) {
         document.documentElement.dataset.theme = "dark";
       }
@@ -39,14 +42,19 @@
             bg:        { DEFAULT: 'var(--bg)', card: 'var(--bg-card)', hover: 'var(--bg-hover)', input: 'var(--bg-input)' },
             line:      { DEFAULT: 'var(--line)', strong: 'var(--line-strong)' },
             ink:       { DEFAULT: 'var(--ink)', dim: 'var(--ink-dim)', faint: 'var(--ink-faint)' },
-            brand:     { DEFAULT: 'var(--brand)', dark: 'var(--brand-dark)' },
-            up:        { DEFAULT: 'var(--up)' },
-            down:      { DEFAULT: 'var(--down)' },
+            brand:     { DEFAULT: 'var(--brand-ink)', fill: 'var(--brand-fill)', dark: 'var(--brand-dark)' },
+            up:        { DEFAULT: 'var(--up-text)', fill: 'var(--up)' },
+            down:      { DEFAULT: 'var(--down-text)', fill: 'var(--down)' },
             warn:      { DEFAULT: 'var(--warn)' },
             accent:    { DEFAULT: 'var(--accent)' },
+            sun:       { DEFAULT: 'var(--sun)' },
+            leaf:      { DEFAULT: 'var(--leaf)' },
+            moss:      { DEFAULT: 'var(--moss)' },
+            clay:      { DEFAULT: 'var(--clay)' },
           },
           fontFamily: {
-            sans: ['Inter', 'ui-sans-serif', 'system-ui', '-apple-system', 'sans-serif'],
+            sans: ['"Nunito Sans"', 'ui-sans-serif', 'system-ui', '-apple-system', 'sans-serif'],
+            display: ['Fraunces', 'Georgia', 'ui-serif', 'serif'],
             mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
           },
         }
@@ -56,116 +64,272 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 
   <style>
-    /* Dark theme (default) */
+    /* Night garden — deep forest, sun gold, leaf, clay. See DESIGN.md. */
     :root, [data-theme="dark"] {
-      --bg: #0B0E11;
-      --bg-card: #131720;
-      --bg-hover: #1B202C;
-      --bg-input: #0F141C;
-      --header-bg: rgba(11, 14, 17, 0.85);
-      --line: #232936;
-      --line-strong: #2D3548;
-      --ink: #E7EAF0;
-      --ink-dim: #9AA3B2;
-      --ink-faint: #5F6A7D;
-      --brand: #3B82F6;
-      --brand-dark: #1D4ED8;
-      --up: #22C55E;
-      --up-text: #4ADE80;
-      --down: #EF4444;
-      --down-text: #F87171;
-      --warn: #F59E0B;
-      --accent: #06B6D4;
-      --grid: rgba(45, 53, 72, 0.4);
-      --tooltip-bg: #0F141C;
-      --card-shadow: none;
+      color-scheme: dark;
+      --bg: #101E17;
+      --bg-card: #173026;
+      --bg-hover: #234033;
+      --bg-input: #12261C;
+      --header-bg: rgba(16, 30, 23, 0.9);
+      --line: #3A5E4A;
+      --line-strong: #5C8A70;
+      --ink: #F4F7F0;
+      --ink-dim: #C9D8CA;
+      --ink-faint: #A9C2AE;
+      --brand-fill: #E2B15C;
+      --brand-fill-hi: #F0C97A;
+      --brand-dark: #C9963E;
+      --brand-ink: #F0C56A;
+      --on-brand: #1C1408;
+      --brand: var(--brand-fill);
+      --sun: #F0C56A;
+      --leaf: #8ED9A8;
+      --moss: #4EAF78;
+      --teal: #7DDFD2;
+      --clay: #E89A80;
+      --clay-deep: #D4785C;
+      --ember: #F0A05A;
+      --stone: #A9C2AE;
+      --up: #4EAF78;
+      --up-text: #8ED9A8;
+      --down: #E08A68;
+      --down-text: #F2B09A;
+      --warn: #F0A05A;
+      --accent: #8EE0D4;
+      --focus: #F0C56A;
+      --grid: rgba(92, 138, 112, 0.38);
+      --tooltip-bg: #12261C;
+      --tooltip-ink: #F4F7F0;
+      --tooltip-dim: #C9D8CA;
+      --card-shadow: 0 12px 32px rgba(6, 16, 12, 0.28);
+      --card-sheen: rgba(240, 197, 106, 0.06);
+      --scrim: rgba(8, 16, 12, 0.66);
+      --shadow: 0 18px 42px rgba(4, 12, 8, 0.48);
+      --glow-sun: rgba(226, 177, 92, 0.18);
+      --glow-leaf: rgba(78, 175, 120, 0.16);
+      --glow-teal: rgba(125, 223, 210, 0.09);
+      --up-soft: rgba(78, 175, 120, 0.18);
+      --up-line: rgba(142, 217, 168, 0.5);
+      --down-soft: rgba(224, 138, 104, 0.18);
+      --down-line: rgba(242, 176, 154, 0.5);
+      --brand-soft: rgba(226, 177, 92, 0.16);
+      --brand-line: rgba(240, 197, 106, 0.45);
+      --up-glow: rgba(78, 175, 120, 0.32);
+      --down-glow: rgba(224, 138, 104, 0.32);
+      --neutral-soft: rgba(169, 194, 174, 0.12);
+      --chart-close: #F0C56A;
+      --chart-close-fill: rgba(240, 197, 106, 0.14);
+      --chart-sma20: #C6E87A;
+      --chart-sma50: #5DDECB;
+      --chart-sma200: #D5E6D4;
+      --chart-band: rgba(201, 216, 202, 0.55);
+      --chart-band-fill: rgba(201, 216, 202, 0.08);
+      --chart-rsi: #7DDFD2;
+      --chart-rsi-fill: rgba(125, 223, 210, 0.12);
+      --chart-macd: #F0C56A;
+      --chart-signal: #F0A05A;
+      --chart-up: rgba(78, 175, 120, 0.8);
+      --chart-down: rgba(224, 138, 104, 0.8);
+      --rating-strong-buy: #3E9A62;
+      --rating-buy: #8ED9A8;
+      --rating-hold: #8AA894;
+      --rating-sell: #E89A80;
+      --rating-strong-sell: #D4785C;
+      --motif: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='280' height='280' viewBox='0 0 280 280'%3E%3Cg fill='none' stroke='%23E2B15C' stroke-opacity='0.11' stroke-width='1.25' stroke-linecap='round'%3E%3Ccircle cx='46' cy='42' r='12'/%3E%3Cpath d='M46 22v-7M46 62v7M26 42h-7M66 42h7M31 27l-5-5M61 27l5-5M31 57l-5 5M61 57l5 5'/%3E%3C/g%3E%3Cg fill='%238ED9A8' fill-opacity='0.055'%3E%3Cellipse cx='210' cy='200' rx='9' ry='18' transform='rotate(-28 210 200)'/%3E%3Cellipse cx='196' cy='214' rx='8' ry='16' transform='rotate(18 196 214)'/%3E%3Cellipse cx='224' cy='216' rx='8' ry='15' transform='rotate(-68 224 216)'/%3E%3C/g%3E%3Ccircle cx='206' cy='228' r='2.2' fill='%23E2B15C' fill-opacity='0.22'/%3E%3C/svg%3E");
     }
 
-    /* Light theme */
+    /* Sunlit cream */
     [data-theme="light"] {
-      --bg: #F7F8FA;
-      --bg-card: #FFFFFF;
-      --bg-hover: #F1F3F5;
-      --bg-input: #FFFFFF;
-      --header-bg: rgba(255, 255, 255, 0.85);
-      --line: #E1E4E8;
-      --line-strong: #C8CDD3;
-      --ink: #1F2328;
-      --ink-dim: #57606A;
-      --ink-faint: #8B939E;
-      --brand: #2563EB;
-      --brand-dark: #1D4ED8;
-      --up: #16A34A;
-      --up-text: #15803D;
-      --down: #DC2626;
-      --down-text: #B91C1C;
-      --warn: #B45309;
-      --accent: #0891B2;
-      --grid: rgba(190, 197, 206, 0.5);
-      --tooltip-bg: #1F2328;
-      --card-shadow: 0 1px 2px rgba(31, 35, 40, 0.04), 0 0 0 1px rgba(31, 35, 40, 0.04);
+      color-scheme: light;
+      --bg: #F4EFE3;
+      --bg-card: #FFFBF4;
+      --bg-hover: #E9E1CE;
+      --bg-input: #FFFBF4;
+      --header-bg: rgba(244, 239, 227, 0.9);
+      --line: #D9CDB4;
+      --line-strong: #8C7348;
+      --ink: #17281F;
+      --ink-dim: #2C4A3A;
+      --ink-faint: #3E5C4C;
+      --brand-fill: #C4892A;
+      --brand-fill-hi: #D9A24A;
+      --brand-dark: #B07A22;
+      --brand-ink: #7A4E0A;
+      --on-brand: #1C1408;
+      --brand: var(--brand-fill);
+      --sun: #A86B16;
+      --leaf: #1B7A3E;
+      --moss: #14603A;
+      --teal: #0C6E62;
+      --clay: #B8432A;
+      --clay-deep: #8E341C;
+      --ember: #C45E12;
+      --stone: #6E624E;
+      --up: #1B7A3E;
+      --up-text: #0F6A32;
+      --down: #B8432A;
+      --down-text: #8E341C;
+      --warn: #9A4E0C;
+      --accent: #0C6E62;
+      --focus: #7A4E0A;
+      --grid: rgba(140, 115, 72, 0.35);
+      --tooltip-bg: #1A3326;
+      --tooltip-ink: #F4F7F0;
+      --tooltip-dim: #C9D8CA;
+      --card-shadow: 0 1px 2px rgba(48, 36, 16, 0.05), 0 10px 28px rgba(72, 52, 18, 0.06);
+      --card-sheen: rgba(196, 137, 42, 0.07);
+      --scrim: rgba(28, 36, 24, 0.46);
+      --shadow: 0 16px 36px rgba(48, 36, 16, 0.16);
+      --glow-sun: rgba(196, 137, 42, 0.2);
+      --glow-leaf: rgba(27, 122, 62, 0.12);
+      --glow-teal: rgba(12, 110, 98, 0.08);
+      --up-soft: rgba(27, 122, 62, 0.12);
+      --up-line: rgba(15, 106, 50, 0.4);
+      --down-soft: rgba(184, 67, 42, 0.12);
+      --down-line: rgba(142, 52, 28, 0.38);
+      --brand-soft: rgba(196, 137, 42, 0.14);
+      --brand-line: rgba(122, 78, 10, 0.35);
+      --up-glow: rgba(27, 122, 62, 0.22);
+      --down-glow: rgba(184, 67, 42, 0.22);
+      --neutral-soft: rgba(110, 98, 78, 0.1);
+      --chart-close: #8A5A10;
+      --chart-close-fill: rgba(138, 90, 16, 0.12);
+      --chart-sma20: #1B7A3E;
+      --chart-sma50: #0C6E62;
+      --chart-sma200: #6A5438;
+      --chart-band: rgba(62, 92, 76, 0.45);
+      --chart-band-fill: rgba(62, 92, 76, 0.07);
+      --chart-rsi: #0C6E62;
+      --chart-rsi-fill: rgba(12, 110, 98, 0.1);
+      --chart-macd: #8A5A10;
+      --chart-signal: #C45E12;
+      --chart-up: rgba(27, 122, 62, 0.78);
+      --chart-down: rgba(184, 67, 42, 0.78);
+      --rating-strong-buy: #146B34;
+      --rating-buy: #2E8B4A;
+      --rating-hold: #8C7B62;
+      --rating-sell: #C46A48;
+      --rating-strong-sell: #8E341C;
+      --motif: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='280' height='280' viewBox='0 0 280 280'%3E%3Cg fill='none' stroke='%231B5C38' stroke-opacity='0.09' stroke-width='1.25' stroke-linecap='round'%3E%3Ccircle cx='46' cy='42' r='12'/%3E%3Cpath d='M46 22v-7M46 62v7M26 42h-7M66 42h7M31 27l-5-5M61 27l5-5M31 57l-5 5M61 57l5 5'/%3E%3C/g%3E%3Cg fill='%231B5C38' fill-opacity='0.04'%3E%3Cellipse cx='210' cy='200' rx='9' ry='18' transform='rotate(-28 210 200)'/%3E%3Cellipse cx='196' cy='214' rx='8' ry='16' transform='rotate(18 196 214)'/%3E%3Cellipse cx='224' cy='216' rx='8' ry='15' transform='rotate(-68 224 216)'/%3E%3C/g%3E%3Ccircle cx='206' cy='228' r='2.2' fill='%23A86B16' fill-opacity='0.35'/%3E%3C/svg%3E");
     }
 
     html, body {
-      font-family: 'Inter', ui-sans-serif, system-ui, sans-serif;
-      letter-spacing: -0.005em;
+      font-family: "Nunito Sans", ui-sans-serif, system-ui, sans-serif;
+      letter-spacing: -0.011em;
       background: var(--bg);
       color: var(--ink);
       min-height: 100vh;
       -webkit-font-smoothing: antialiased;
-      font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     }
 
     body {
-      background:
-        radial-gradient(ellipse at 0% 0%, rgba(59,130,246,0.08) 0%, transparent 50%),
-        radial-gradient(ellipse at 100% 0%, rgba(6,182,212,0.05) 0%, transparent 50%),
-        var(--bg);
+      background-color: var(--bg);
+      background-image:
+        var(--motif),
+        radial-gradient(ellipse 58% 46% at 100% -10%, var(--glow-sun), transparent 62%),
+        radial-gradient(ellipse 48% 40% at -10% -6%, var(--glow-leaf), transparent 58%),
+        radial-gradient(ellipse 36% 28% at 72% 108%, var(--glow-teal), transparent 60%);
+      background-size: 420px 420px, auto, auto, auto;
       background-attachment: fixed;
     }
 
-    .mono { font-family: 'JetBrains Mono', ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+    h1, h2, .widget-title, .brand-name {
+      font-family: Fraunces, Georgia, ui-serif, serif;
+      font-optical-sizing: auto;
+      letter-spacing: -0.02em;
+    }
+    h3:not(.uppercase) { font-family: Fraunces, Georgia, ui-serif, serif; font-optical-sizing: auto; }
+    .uppercase { font-family: "Nunito Sans", ui-sans-serif, sans-serif; letter-spacing: 0.06em; }
+
+    .mono { font-family: "JetBrains Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+
+    :focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 3px;
+    }
+
+    .skip-link {
+      position: fixed;
+      left: 1rem;
+      top: 0;
+      transform: translateY(-150%);
+      z-index: 80;
+      background: var(--brand-fill);
+      color: var(--on-brand);
+      font-weight: 700;
+      padding: 0.55rem 1rem;
+      border-radius: 999px;
+    }
+    .skip-link:focus { transform: translateY(0.75rem); }
+
+    .brand-lockup {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      color: inherit;
+      text-decoration: none;
+      border-radius: 999px;
+    }
+    .brand-mark { width: 40px; height: 40px; flex: 0 0 auto; }
+    .brand-name {
+      margin: 0;
+      font-size: 1.35rem;
+      font-weight: 650;
+      line-height: 1;
+      color: var(--ink);
+    }
+    .brand-name span { color: var(--leaf); }
+    @media (max-width: 480px) {
+      .brand-name { font-size: 1.05rem; }
+      .brand-mark { width: 34px; height: 34px; }
+    }
 
     .card {
-      background: var(--bg-card);
-      border: 1px solid var(--line);
-      border-radius: 12px;
+      background:
+        linear-gradient(180deg, var(--card-sheen), transparent 46%),
+        var(--bg-card);
+      border: 1px solid var(--line-strong);
+      border-radius: 18px;
       box-shadow: var(--card-shadow);
     }
 
-    .widget {
-      box-shadow: var(--card-shadow);
-    }
+    .widget { box-shadow: var(--card-shadow); }
 
-    .card-hover:hover { border-color: var(--line-strong); }
+    .card-hover:hover { border-color: var(--leaf); }
 
     .input, .select {
       background: var(--bg-input);
       color: var(--ink);
-      border: 1px solid var(--line);
-      border-radius: 8px;
+      border: 1px solid var(--line-strong);
+      border-radius: 12px;
       transition: border-color .15s, box-shadow .15s;
     }
-    .input:focus, .select:focus {
-      outline: none;
-      border-color: var(--brand);
-      box-shadow: 0 0 0 3px rgba(59,130,246,0.2);
+    .input:focus, .select:focus,
+    .input:focus-visible, .select:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 1px;
+      border-color: var(--brand-ink);
+      box-shadow: 0 0 0 4px var(--brand-soft);
     }
-    .input::placeholder { color: var(--ink-faint); }
+    .input::placeholder { color: var(--ink-dim); }
     .select {
-      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239AA3B2' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23C9D8CA' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
       background-repeat: no-repeat;
       background-position: right 0.7rem center;
       padding-right: 2rem;
       appearance: none;
     }
+    [data-theme="light"] .select {
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%232C4A3A' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+    }
 
     .btn-primary {
-      background: var(--brand);
-      color: white;
-      border-radius: 8px;
-      font-weight: 600;
-      transition: background .12s, transform .08s;
+      background: linear-gradient(180deg, var(--brand-fill-hi), var(--brand-fill));
+      color: var(--on-brand);
+      border-radius: 999px;
+      font-weight: 700;
+      transition: background .12s, transform .08s, filter .12s;
     }
     .btn-primary:hover:not(:disabled) { background: var(--brand-dark); }
     .btn-primary:active { transform: translateY(1px); }
@@ -174,38 +338,49 @@
     .btn-ghost {
       background: transparent;
       color: var(--ink-dim);
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      transition: all .12s;
+      border: 1px solid var(--line-strong);
+      border-radius: 999px;
+      transition: background .12s, color .12s, border-color .12s;
     }
-    .btn-ghost:hover { background: var(--bg-hover); color: var(--ink); border-color: var(--line-strong); }
+    .btn-ghost:hover { background: var(--bg-hover); color: var(--ink); border-color: var(--leaf); }
+
+    /* Gain and loss are leaf vs clay, and also an arrow — never hue alone. */
+    .val-up { color: var(--up-text); }
+    .val-down { color: var(--down-text); }
+    .val-up::before { content: "▲\00a0"; font-size: 0.72em; }
+    .val-down::before { content: "▼\00a0"; font-size: 0.72em; }
 
     /* Side navigation (vertical tabs, collapsible). Below 768px it folds
        into the old horizontal strip above the content. */
     .side-nav {
-      position: sticky; top: 72px; align-self: flex-start;
-      width: 184px; flex: 0 0 auto;
+      position: sticky; top: 76px; align-self: flex-start;
+      width: 188px; flex: 0 0 auto;
       display: flex; flex-direction: column; gap: 2px;
-      max-height: calc(100vh - 88px); overflow-y: auto;
+      max-height: calc(100vh - 92px);
       transition: width .15s ease;
     }
-    .side-nav.collapsed { width: 48px; }
+    .side-nav-tabs {
+      display: flex; flex-direction: column; gap: 2px;
+      overflow-y: auto; min-height: 0;
+      max-height: calc(100vh - 140px);
+    }
+    .side-nav.collapsed { width: 52px; }
     .tab-btn {
       display: flex; align-items: center; gap: .6rem; width: 100%;
-      padding: .5rem .65rem; border-radius: .5rem; text-align: left;
-      color: var(--ink-dim); font-weight: 500; font-size: .9rem;
-      border-left: 3px solid transparent; transition: color .12s, background .12s;
+      padding: .5rem .7rem; border-radius: 999px; text-align: left;
+      color: var(--ink-dim); font-weight: 600; font-size: .9rem;
+      border: 1px solid transparent; transition: color .12s, background .12s, border-color .12s;
       white-space: nowrap;
     }
     .tab-btn:hover { color: var(--ink); background: var(--bg-hover); }
-    .tab-btn.active { color: var(--ink); background: var(--bg-hover); border-left-color: var(--brand); }
+    .tab-btn.active { color: var(--ink); background: var(--bg-hover); border-color: var(--brand-ink); }
     .tab-btn svg { width: 16px; height: 16px; flex: 0 0 16px; }
     .side-nav.collapsed .tab-btn { justify-content: center; padding-left: .4rem; padding-right: .4rem; }
     .side-nav.collapsed .tab-label { display: none; }
     .nav-toggle {
       display: flex; align-items: center; justify-content: center; gap: .5rem;
       padding: .4rem .65rem; margin-bottom: .35rem; border-radius: .5rem;
-      color: var(--ink-faint); font-size: .72rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
+      color: var(--ink-dim); font-size: .72rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
     }
     .nav-toggle:hover { color: var(--ink); background: var(--bg-hover); }
     .nav-toggle svg { width: 14px; height: 14px; transition: transform .15s; }
@@ -216,11 +391,12 @@
         position: static; width: 100%; max-height: none; flex-direction: row; gap: 0;
         overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid var(--line); margin-bottom: 1rem;
       }
+      .side-nav-tabs { flex-direction: row; width: 100%; max-height: none; overflow-x: auto; overflow-y: hidden; }
       .side-nav .tab-btn, .side-nav.collapsed .tab-btn {
-        width: auto; border-left: 0; border-bottom: 2px solid transparent; border-radius: 0;
+        width: auto; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
         padding: .55rem .8rem; justify-content: center; background: transparent;
       }
-      .side-nav .tab-btn.active { border-bottom-color: var(--brand); background: transparent; }
+      .side-nav .tab-btn.active { border-bottom-color: var(--brand-ink); background: transparent; }
       .side-nav .tab-btn svg { display: none; }
       .side-nav.collapsed .tab-label { display: inline; }
       .nav-toggle { display: none; }
@@ -230,7 +406,7 @@
     .tip-q {
       display: inline-flex; align-items: center; justify-content: center;
       width: 14px; height: 14px; margin-left: 4px; border-radius: 9999px;
-      border: 1px solid var(--line); color: var(--ink-faint);
+      border: 1px solid var(--line-strong); color: var(--ink-dim);
       font-size: 9px; font-weight: 700; line-height: 1; cursor: help; vertical-align: middle; user-select: none;
     }
     .tip-q:hover { color: var(--ink); border-color: var(--ink-faint); }
@@ -250,9 +426,9 @@
     [data-theme="light"] .theme-icon-sun  { display: none; }
 
     /* Watchlist + Sectors specifics */
-    .pill-up   { background: rgba(34,197,94,0.15);  color: #4ADE80; border: 1px solid rgba(34,197,94,0.4); }
-    .pill-down { background: rgba(239,68,68,0.15);  color: #F87171; border: 1px solid rgba(239,68,68,0.4); }
-    .pill-flat { background: rgba(154,163,178,0.10); color: var(--ink-dim); border: 1px solid var(--line); }
+    .pill-up   { background: var(--up-soft);   color: var(--up-text);   border: 1px solid var(--up-line); }
+    .pill-down { background: var(--down-soft); color: var(--down-text); border: 1px solid var(--down-line); }
+    .pill-flat { background: var(--neutral-soft); color: var(--ink-dim); border: 1px solid var(--line-strong); }
 
     .tally-bar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; background: var(--line); }
     .tally-seg { height: 100%; }
@@ -264,12 +440,12 @@
     /* Movers inner-tab buttons */
     .movers-tab-btn.active, .signals-tab-btn.active {
       background: var(--bg-hover);
-      border-color: var(--brand);
+      border-color: var(--brand-ink);
       color: var(--ink);
     }
 
     /* Autocomplete dropdown */
-    .ac-dropdown { box-shadow: 0 12px 28px rgba(0,0,0,0.4); }
+    .ac-dropdown { box-shadow: var(--shadow); border-radius: 16px; }
 
     /* Learn tab styling */
     .learn-card h3 { color: var(--ink); font-weight: 600; }
@@ -279,9 +455,9 @@
       border: 1px solid var(--line);
       padding: 0.05rem 0.45rem;
       border-radius: 4px;
-      font-family: 'JetBrains Mono', monospace;
+      font-family: "JetBrains Mono", monospace;
       font-size: 0.78rem;
-      color: var(--brand);
+      color: var(--brand-ink);
       margin-right: 0.25rem;
     }
     .learn-card kbd {
@@ -293,14 +469,14 @@
       font-size: 0.78rem;
       color: var(--ink-dim);
     }
-    .learn-card .read-arrow { color: var(--brand); font-weight: 600; }
+    .learn-card .read-arrow { color: var(--brand-ink); font-weight: 700; }
 
-    /* Verdict badge */
-    .v-bullish      { background: rgba(34,197,94,0.15); color: var(--up-text);   border: 1px solid rgba(34,197,94,0.4); }
-    .v-lean-bullish { background: rgba(34,197,94,0.08); color: var(--up-text);   border: 1px solid rgba(34,197,94,0.25); }
-    .v-neutral      { background: rgba(154,163,178,0.10); color: var(--ink-dim); border: 1px solid var(--line); }
-    .v-lean-bearish { background: rgba(239,68,68,0.08); color: var(--down-text); border: 1px solid rgba(239,68,68,0.25); }
-    .v-bearish      { background: rgba(239,68,68,0.15); color: var(--down-text); border: 1px solid rgba(239,68,68,0.4); }
+    /* Verdict badge — words carry the meaning; leaf and clay reinforce it. */
+    .v-bullish      { background: var(--up-soft); color: var(--up-text); border: 1px solid var(--up-line); }
+    .v-lean-bullish { background: var(--up-soft); color: var(--up-text); border: 1px solid var(--up-line); }
+    .v-neutral      { background: var(--neutral-soft); color: var(--ink-dim); border: 1px solid var(--line-strong); }
+    .v-lean-bearish { background: var(--down-soft); color: var(--down-text); border: 1px solid var(--down-line); }
+    .v-bearish      { background: var(--down-soft); color: var(--down-text); border: 1px solid var(--down-line); }
 
     /* Bullet tones */
     .tone-bullish-text { color: var(--up-text); }
@@ -318,19 +494,19 @@
       transition: all .12s;
     }
     .chip:hover {
-      border-color: var(--brand);
+      border-color: var(--brand-ink);
       color: var(--ink);
       background: var(--bg-hover);
     }
     .chip-count {
-      background: var(--brand);
-      color: white;
-      font-weight: 600;
+      background: var(--brand-fill);
+      color: var(--on-brand);
+      font-weight: 700;
     }
 
     /* Status banners */
-    .status-info  { background: rgba(59,130,246,0.10); color: var(--brand);     border: 1px solid rgba(59,130,246,0.30); border-radius: 8px; }
-    .status-error { background: rgba(239,68,68,0.10); color: var(--down-text);  border: 1px solid rgba(239,68,68,0.30); border-radius: 8px; }
+    .status-info  { background: var(--brand-soft); color: var(--brand-ink); border: 1px solid var(--brand-line); border-radius: 12px; }
+    .status-error { background: var(--down-soft); color: var(--down-text); border: 1px solid var(--down-line); border-radius: 12px; }
 
     /* Indicator rows */
     .ind-row { border-bottom: 1px solid var(--line); }
@@ -347,14 +523,15 @@
       padding: 0.75rem;
       min-width: 240px;
       z-index: 30;
-      box-shadow: 0 12px 28px rgba(0,0,0,0.5);
+      box-shadow: var(--shadow);
+      border-radius: 16px;
     }
 
     /* Widget cards */
     .widget {
       background: var(--bg-card);
       border: 1px solid var(--line);
-      border-radius: 12px;
+      border-radius: 18px;
       overflow: hidden;
       display: flex;
       flex-direction: column;
@@ -365,7 +542,7 @@
       justify-content: space-between;
       padding: 0.85rem 1rem;
       border-bottom: 1px solid var(--line);
-      background: rgba(255,255,255,0.015);
+      background: var(--card-sheen);
     }
     .widget-title { font-weight: 600; font-size: 0.9rem; color: var(--ink); display: flex; align-items: center; gap: 0.5rem; }
     .widget-body { padding: 1rem; flex: 1; overflow: hidden; }
@@ -374,16 +551,12 @@
     .loader {
       width: 18px; height: 18px;
       border: 2px solid var(--line);
-      border-top-color: var(--brand);
+      border-top-color: var(--brand-ink);
       border-radius: 50%;
       animation: spin 0.8s linear infinite;
       display: inline-block;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
-
-    /* Up/down value coloring */
-    .val-up   { color: var(--up); }
-    .val-down { color: var(--down); }
 
     /* News / Reddit list items */
     .feed-item {
@@ -391,14 +564,14 @@
       border-bottom: 1px solid var(--line);
     }
     .feed-item:last-child { border-bottom: none; }
-    .feed-item:hover .feed-title { color: var(--brand); }
+    .feed-item:hover .feed-title { color: var(--brand-ink); }
     .feed-title {
       color: var(--ink);
       font-weight: 500;
       line-height: 1.3;
       transition: color .12s;
     }
-    .feed-meta { color: var(--ink-faint); font-size: 0.75rem; margin-top: 0.25rem; }
+    .feed-meta { color: var(--ink-dim); font-size: 0.75rem; margin-top: 0.25rem; }
 
     /* Active ticker pill in header */
     .ticker-pill {
@@ -406,10 +579,10 @@
       border: 1px solid var(--line);
       border-radius: 999px;
       padding: 0.25rem 0.75rem;
-      font-family: 'JetBrains Mono', monospace;
+      font-family: "JetBrains Mono", monospace;
       font-weight: 600;
       font-size: 0.85rem;
-      color: var(--brand);
+      color: var(--brand-ink);
     }
 
     /* Ratings distribution bar */
@@ -421,14 +594,44 @@
     .widget-body::-webkit-scrollbar-track { background: transparent; }
     .widget-body::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
     .widget-body::-webkit-scrollbar-thumb:hover { background: var(--line-strong); }
+
+    header.site-header { position: sticky; }
+    header.site-header::after {
+      content: "";
+      position: absolute;
+      left: 0; right: 0; bottom: 0;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, var(--leaf), var(--sun), var(--teal), transparent);
+      opacity: 0.85;
+      pointer-events: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
   <!-- Header -->
-  <header class="border-b border-line sticky top-0 z-20 backdrop-blur-md" style="background: var(--header-bg);">
+  <header class="site-header border-b border-line sticky top-0 z-20 backdrop-blur-md" style="background: var(--header-bg);">
     <div class="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between gap-4">
-      <a href="/" class="flex items-center" aria-label="Ticker Tracker — home">
-        <img src="/static/logo.png" alt="Ticker Tracker" class="h-10 w-auto" />
+      <a href="/" class="brand-lockup">
+        <svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true">
+          <circle cx="24" cy="24" r="18.5" fill="none" stroke="var(--brand-ink)" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="90 30" transform="rotate(-38 24 24)"/>
+          <circle cx="35.2" cy="11.2" r="2.35" fill="var(--sun)"/>
+          <rect x="13" y="26" width="4.6" height="9" rx="2.3" fill="var(--teal)"/>
+          <rect x="19.6" y="20" width="4.6" height="15" rx="2.3" fill="var(--leaf)"/>
+          <rect x="26.2" y="14.2" width="4.6" height="20.8" rx="2.3" fill="var(--sun)"/>
+          <path d="M14.2 30.2 L21.4 22.6 L26.4 26.2 L34.2 15.4" fill="none" stroke="var(--ink)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M29.4 15.2 H34.4 V20.2" fill="none" stroke="var(--ink)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <h1 class="brand-name">ticker <span>tracker</span></h1>
       </a>
 
       <div class="flex items-center gap-3">
@@ -459,24 +662,26 @@
     <!-- Vertical tabs. Alerts first: it's the primary daily-use view. Tab
          clicks persist to localStorage + URL hash; the collapsed state
          persists too (ui.navCollapsed). Folds to a horizontal strip < 768px. -->
-    <aside id="side-nav" class="side-nav" aria-label="Sections">
+    <aside id="side-nav" class="side-nav">
       <button id="nav-toggle" type="button" class="nav-toggle" title="Collapse navigation" aria-label="Collapse navigation" aria-expanded="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg><span class="tab-label">Menu</span>
       </button>
-      <button class="tab-btn active" data-tab="alerts" title="Alerts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg><span class="tab-label">Alerts</span></button>
-      <button class="tab-btn" data-tab="trading" title="Trading"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg><span class="tab-label">Trading</span></button>
-      <button class="tab-btn" data-tab="bullseye" title="Bullseye"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg><span class="tab-label">Bullseye</span></button>
-      <button class="tab-btn" data-tab="analysis" title="Analysis"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span class="tab-label">Analysis</span></button>
-      <button class="tab-btn" data-tab="dashboard" title="Dashboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg><span class="tab-label">Dashboard</span></button>
-      <button class="tab-btn" data-tab="watchlist" title="Quotes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg><span class="tab-label">Quotes</span></button>
-      <button class="tab-btn" data-tab="sectors" title="Sectors"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg><span class="tab-label">Sectors</span></button>
-      <button class="tab-btn" data-tab="movers" title="Movers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span class="tab-label">Movers</span></button>
-      <button class="tab-btn" data-tab="ai" title="AI"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 17l.8 2.2L22 20l-2.2.8L19 23l-.8-2.2L16 20l2.2-.8z"/></svg><span class="tab-label">AI</span></button>
+      <div class="side-nav-tabs" role="tablist" aria-label="Sections" aria-orientation="vertical">
+      <button role="tab" id="tabbtn-alerts" class="tab-btn active" data-tab="alerts" aria-controls="tab-alerts" aria-selected="true" aria-label="Alerts" tabindex="0"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg><span class="tab-label">Alerts</span></button>
+      <button role="tab" id="tabbtn-trading" class="tab-btn" data-tab="trading" aria-controls="tab-trading" aria-selected="false" aria-label="Trading" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg><span class="tab-label">Trading</span></button>
+      <button role="tab" id="tabbtn-bullseye" class="tab-btn" data-tab="bullseye" aria-controls="tab-bullseye" aria-selected="false" aria-label="Bullseye" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg><span class="tab-label">Bullseye</span></button>
+      <button role="tab" id="tabbtn-analysis" class="tab-btn" data-tab="analysis" aria-controls="tab-analysis" aria-selected="false" aria-label="Analysis" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span class="tab-label">Analysis</span></button>
+      <button role="tab" id="tabbtn-dashboard" class="tab-btn" data-tab="dashboard" aria-controls="tab-dashboard" aria-selected="false" aria-label="Dashboard" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg><span class="tab-label">Dashboard</span></button>
+      <button role="tab" id="tabbtn-watchlist" class="tab-btn" data-tab="watchlist" aria-controls="tab-watchlist" aria-selected="false" aria-label="Quotes" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg><span class="tab-label">Quotes</span></button>
+      <button role="tab" id="tabbtn-sectors" class="tab-btn" data-tab="sectors" aria-controls="tab-sectors" aria-selected="false" aria-label="Sectors" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg><span class="tab-label">Sectors</span></button>
+      <button role="tab" id="tabbtn-movers" class="tab-btn" data-tab="movers" aria-controls="tab-movers" aria-selected="false" aria-label="Movers" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span class="tab-label">Movers</span></button>
+      <button role="tab" id="tabbtn-ai" class="tab-btn" data-tab="ai" aria-controls="tab-ai" aria-selected="false" aria-label="AI" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 17l.8 2.2L22 20l-2.2.8L19 23l-.8-2.2L16 20l2.2-.8z"/></svg><span class="tab-label">AI</span></button>
+      </div>
     </aside>
 
-  <main class="flex-1 min-w-0">
+  <main id="main-content" class="flex-1 min-w-0" tabindex="-1">
     <!-- ============================== ANALYSIS TAB ============================== -->
-    <section id="tab-analysis" class="tab-panel space-y-6">
+    <section id="tab-analysis" role="tabpanel" aria-labelledby="tabbtn-analysis" class="tab-panel space-y-6">
       <!-- Controls -->
       <section class="card p-4">
         <form id="analyze-form" class="flex flex-col sm:flex-row gap-3 sm:items-end">
@@ -513,7 +718,7 @@
         <div id="history-list" class="text-sm text-ink-dim">Loading…</div>
       </section>
 
-      <div id="status" class="hidden px-4 py-3 text-sm"></div>
+      <div id="status" class="hidden px-4 py-3 text-sm" role="status" aria-live="polite"></div>
 
       <!-- Results -->
       <section id="results" class="hidden space-y-6">
@@ -529,15 +734,15 @@
           <div class="lg:col-span-2 space-y-5">
             <div class="card p-4">
               <h3 class="text-xs font-bold uppercase tracking-wider text-ink-dim mb-3">Price &amp; overlays</h3>
-              <div class="relative h-80"><canvas id="price-chart"></canvas></div>
+              <div class="relative h-80"><canvas id="price-chart" role="img" aria-label="Closing price with moving averages and Bollinger Bands. The legend names each series."></canvas></div>
             </div>
             <div class="card p-4">
               <h3 class="text-xs font-bold uppercase tracking-wider text-ink-dim mb-3">RSI (14)</h3>
-              <div class="relative h-44"><canvas id="rsi-chart"></canvas></div>
+              <div class="relative h-44"><canvas id="rsi-chart" role="img" aria-label="RSI chart. Teal line is RSI. Clay dashed line is 70 overbought. Leaf dashed line is 30 oversold."></canvas></div>
             </div>
             <div class="card p-4">
               <h3 class="text-xs font-bold uppercase tracking-wider text-ink-dim mb-3">MACD (12, 26, 9)</h3>
-              <div class="relative h-44"><canvas id="macd-chart"></canvas></div>
+              <div class="relative h-44"><canvas id="macd-chart" role="img" aria-label="MACD chart. Sun line is MACD, ember line is the signal, leaf bars are gains and clay bars are losses."></canvas></div>
             </div>
           </div>
 
@@ -556,7 +761,7 @@
     </section>
 
     <!-- ============================== DASHBOARD TAB ============================== -->
-    <section id="tab-dashboard" class="tab-panel space-y-5">
+    <section id="tab-dashboard" role="tabpanel" aria-labelledby="tabbtn-dashboard" class="tab-panel space-y-5">
       <!-- Dashboard top bar -->
       <section class="card p-4 flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
         <form id="dashboard-form" class="flex items-center gap-2">
@@ -601,7 +806,7 @@
     </section>
 
     <!-- ============================== WATCHLIST TAB ============================== -->
-    <section id="tab-watchlist" class="tab-panel space-y-5">
+    <section id="tab-watchlist" role="tabpanel" aria-labelledby="tabbtn-watchlist" class="tab-panel space-y-5">
       <section class="card p-4 flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
         <form id="watchlist-add-form" class="flex items-center gap-2">
           <label class="text-xs font-medium text-ink-dim uppercase tracking-wider" for="watchlist-input">Add ticker</label>
@@ -657,7 +862,7 @@
     </section>
 
     <!-- ============================== SECTORS TAB ============================== -->
-    <section id="tab-sectors" class="tab-panel space-y-5">
+    <section id="tab-sectors" role="tabpanel" aria-labelledby="tabbtn-sectors" class="tab-panel space-y-5">
       <section class="card p-4 flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
         <div>
           <h2 class="font-semibold text-ink">Market Sectors</h2>
@@ -683,7 +888,7 @@
     </section>
 
     <!-- ============================== MOVERS & SIGNALS TAB ============================== -->
-    <section id="tab-movers" class="tab-panel space-y-5">
+    <section id="tab-movers" role="tabpanel" aria-labelledby="tabbtn-movers" class="tab-panel space-y-5">
       <section class="card p-4 flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
         <div>
           <h2 class="font-semibold text-ink">Movers &amp; Signals</h2>
@@ -711,10 +916,10 @@
         <div class="card p-5">
           <div class="flex items-center justify-between gap-3 mb-3 flex-wrap">
             <h3 class="font-semibold text-ink">📈 Today's Movers</h3>
-            <div class="flex items-center gap-1 text-xs">
-              <button class="movers-tab-btn btn-ghost px-3 py-1 active" data-movers-tab="gainers">Gainers</button>
-              <button class="movers-tab-btn btn-ghost px-3 py-1" data-movers-tab="losers">Losers</button>
-              <button class="movers-tab-btn btn-ghost px-3 py-1" data-movers-tab="actives">Active</button>
+            <div class="flex items-center gap-1 text-xs" role="tablist" aria-label="Today's movers">
+              <button role="tab" class="movers-tab-btn btn-ghost px-3 py-1 active" data-movers-tab="gainers" aria-selected="true">Gainers</button>
+              <button role="tab" class="movers-tab-btn btn-ghost px-3 py-1" data-movers-tab="losers" aria-selected="false">Losers</button>
+              <button role="tab" class="movers-tab-btn btn-ghost px-3 py-1" data-movers-tab="actives" aria-selected="false">Active</button>
             </div>
           </div>
           <div id="movers-list" class="text-sm"></div>
@@ -724,13 +929,13 @@
         <div class="card p-5">
           <div class="flex items-center justify-between gap-3 mb-3 flex-wrap">
             <h3 class="font-semibold text-ink">🎯 Technical Signals</h3>
-            <div class="flex flex-wrap items-center gap-1 text-xs">
-              <button class="signals-tab-btn btn-ghost px-2.5 py-1 active" data-signals-tab="oversold">RSI ≤ 30</button>
-              <button class="signals-tab-btn btn-ghost px-2.5 py-1" data-signals-tab="overbought">RSI ≥ 70</button>
-              <button class="signals-tab-btn btn-ghost px-2.5 py-1" data-signals-tab="macd_cross_up">MACD ↑</button>
-              <button class="signals-tab-btn btn-ghost px-2.5 py-1" data-signals-tab="macd_cross_down">MACD ↓</button>
-              <button class="signals-tab-btn btn-ghost px-2.5 py-1" data-signals-tab="golden_cross">Golden</button>
-              <button class="signals-tab-btn btn-ghost px-2.5 py-1" data-signals-tab="death_cross">Death</button>
+            <div class="flex flex-wrap items-center gap-1 text-xs" role="tablist" aria-label="Technical signals">
+              <button role="tab" class="signals-tab-btn btn-ghost px-2.5 py-1 active" data-signals-tab="oversold" aria-selected="true">RSI ≤ 30</button>
+              <button role="tab" class="signals-tab-btn btn-ghost px-2.5 py-1" data-signals-tab="overbought" aria-selected="false">RSI ≥ 70</button>
+              <button role="tab" class="signals-tab-btn btn-ghost px-2.5 py-1" data-signals-tab="macd_cross_up" aria-selected="false">MACD ↑</button>
+              <button role="tab" class="signals-tab-btn btn-ghost px-2.5 py-1" data-signals-tab="macd_cross_down" aria-selected="false">MACD ↓</button>
+              <button role="tab" class="signals-tab-btn btn-ghost px-2.5 py-1" data-signals-tab="golden_cross" aria-selected="false">Golden</button>
+              <button role="tab" class="signals-tab-btn btn-ghost px-2.5 py-1" data-signals-tab="death_cross" aria-selected="false">Death</button>
             </div>
           </div>
           <div id="signals-list" class="text-sm"></div>
@@ -745,7 +950,7 @@
     </section>
 
     <!-- ============================== AI TAB ============================== -->
-    <section id="tab-ai" class="tab-panel space-y-5">
+    <section id="tab-ai" role="tabpanel" aria-labelledby="tabbtn-ai" class="tab-panel space-y-5">
       <!-- Controls row -->
       <section class="card p-4 flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
         <form id="ai-form" class="flex items-center gap-2 flex-wrap">
@@ -784,7 +989,7 @@
     </section>
 
     <!-- ============================== ALERTS TAB ============================== -->
-    <section id="tab-alerts" class="tab-panel active space-y-5">
+    <section id="tab-alerts" role="tabpanel" aria-labelledby="tabbtn-alerts" class="tab-panel active space-y-5">
       <section class="card p-4">
         <div class="flex items-start justify-between gap-4 flex-wrap mb-3">
           <div>
@@ -941,7 +1146,7 @@
     </section>
 
     <!-- ============================== TRADING TAB ============================== -->
-    <section id="tab-trading" class="tab-panel space-y-5">
+    <section id="tab-trading" role="tabpanel" aria-labelledby="tabbtn-trading" class="tab-panel space-y-5">
       <!-- Trader status -->
       <section class="card p-4">
         <div class="flex items-start justify-between gap-4 flex-wrap mb-3">
@@ -983,7 +1188,7 @@
           </div>
         </div>
         <div id="trading-perf-tiles" class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4"></div>
-        <div class="relative h-56"><canvas id="trading-pnl-chart"></canvas></div>
+        <div class="relative h-56"><canvas id="trading-pnl-chart" role="img" aria-label="Profit and loss chart. Leaf bars are daily gains, clay bars are daily losses, and the sun line is cumulative P and L. Bars above zero are gains."></canvas></div>
       </section>
 
       <!-- Day P&L -->
@@ -1054,7 +1259,7 @@
     </section>
 
     <!-- ============================== BULLSEYE TAB ============================== -->
-    <section id="tab-bullseye" class="tab-panel space-y-5">
+    <section id="tab-bullseye" role="tabpanel" aria-labelledby="tabbtn-bullseye" class="tab-panel space-y-5">
       <section class="card p-4">
         <div class="flex items-start justify-between gap-4 flex-wrap mb-3">
           <div>
@@ -1121,7 +1326,7 @@
     </section>
 
     <!-- ============================== LEARN TAB ============================== -->
-    <section id="tab-learn" class="tab-panel space-y-5">
+    <section id="tab-learn" role="tabpanel" aria-label="Learn" class="tab-panel space-y-5">
       <div class="card p-5">
         <h2 class="text-lg font-semibold text-ink mb-2">How to read this app</h2>
         <p class="text-sm text-ink-dim leading-relaxed">
@@ -1238,15 +1443,15 @@
           <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
             <div>
               <div class="font-semibold text-ink mb-1">Price &amp; overlays</div>
-              <p class="text-ink-dim">The blue filled line is closing price. The dashed lines are SMAs (20=amber, 50=green, 200=cyan). The grey channel is the Bollinger Band envelope. Look for: where price sits in the channel, whether it's above/below SMAs, whether SMAs are stacked in trend order.</p>
+              <p class="text-ink-dim">The sun-gold filled line is closing price. The dashed lines are SMAs (20 = leaf, 50 = teal, 200 = stone), each with its own dash pattern. The stone channel is the Bollinger Band envelope. Look for: where price sits in the channel, whether it's above/below SMAs, whether SMAs are stacked in trend order.</p>
             </div>
             <div>
               <div class="font-semibold text-ink mb-1">RSI panel</div>
-              <p class="text-ink-dim">A 0-100 oscillator. The two dashed lines are 70 (red, overbought) and 30 (green, oversold). Sustained moves above/below are momentum extremes. Divergence vs price (RSI making lower highs while price makes higher highs, or vice versa) is a classic reversal warning.</p>
+              <p class="text-ink-dim">A 0-100 oscillator. The two dashed lines are 70 (clay, overbought) and 30 (leaf, oversold). Sustained moves above/below are momentum extremes. Divergence vs price (RSI making lower highs while price makes higher highs, or vice versa) is a classic reversal warning.</p>
             </div>
             <div>
               <div class="font-semibold text-ink mb-1">MACD panel</div>
-              <p class="text-ink-dim">Blue = MACD line, amber = signal line. Histogram bars are the gap between them — green when MACD &gt; signal, red when below. Watch for crossovers (sign change in the histogram) and for the histogram expanding vs shrinking.</p>
+              <p class="text-ink-dim">Sun-gold = MACD line, ember = signal line. Histogram bars are the gap between them — leaf when MACD is above the signal (a gain in momentum), clay when below (a loss). The tooltip also says gain or loss. Watch for crossovers (sign change in the histogram) and for the histogram expanding vs shrinking.</p>
             </div>
           </div>
         </div>
@@ -1264,11 +1469,11 @@
        style="background: var(--tooltip-bg, var(--bg-card));"></div>
 
   <!-- Strategy guide modal -->
-  <div id="strategy-guide-modal" class="hidden fixed inset-0 z-40 overflow-y-auto" style="background: rgba(0,0,0,0.55);">
+  <div id="strategy-guide-modal" class="hidden fixed inset-0 z-40 overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="strategy-guide-title" style="background: var(--scrim);">
     <div class="card max-w-2xl mx-auto my-10 p-5 relative">
       <div class="flex items-start justify-between gap-3 mb-1">
-        <h2 class="font-semibold text-ink">📖 Strategy guide</h2>
-        <button id="strategy-guide-close" type="button" class="text-ink-faint hover:text-ink text-lg leading-none px-1" title="Close">✕</button>
+        <h2 id="strategy-guide-title" class="font-semibold text-ink">Strategy guide</h2>
+        <button id="strategy-guide-close" type="button" class="text-ink-dim hover:text-ink text-lg leading-none px-1" title="Close strategy guide" aria-label="Close strategy guide">✕</button>
       </div>
       <p class="text-xs text-ink-faint mb-4">What each detector looks at. Hover any strategy badge in the tables for the same summary.</p>
       <div id="strategy-guide-body"></div>
@@ -1289,7 +1494,7 @@ function readPalette() {
   PALETTE.ink      = v("--ink");
   PALETTE.inkDim   = v("--ink-dim");
   PALETTE.inkFaint = v("--ink-faint");
-  PALETTE.brand    = v("--brand");
+  PALETTE.brand    = v("--brand-ink");
   PALETTE.brandDk  = v("--brand-dark");
   PALETTE.up       = v("--up");
   PALETTE.down     = v("--down");
@@ -1297,10 +1502,39 @@ function readPalette() {
   PALETTE.accent   = v("--accent");
   PALETTE.grid     = v("--grid");
   PALETTE.tooltipBg = v("--tooltip-bg");
+  PALETTE.tooltipInk = v("--tooltip-ink");
+  PALETTE.tooltipDim = v("--tooltip-dim");
+  PALETTE.chartClose = v("--chart-close");
+  PALETTE.chartCloseFill = v("--chart-close-fill");
+  PALETTE.chartSma20 = v("--chart-sma20");
+  PALETTE.chartSma50 = v("--chart-sma50");
+  PALETTE.chartSma200 = v("--chart-sma200");
+  PALETTE.chartBand = v("--chart-band");
+  PALETTE.chartBandFill = v("--chart-band-fill");
+  PALETTE.chartRsi = v("--chart-rsi");
+  PALETTE.chartRsiFill = v("--chart-rsi-fill");
+  PALETTE.chartMacd = v("--chart-macd");
+  PALETTE.chartSignal = v("--chart-signal");
+  PALETTE.chartUp = v("--chart-up");
+  PALETTE.chartDown = v("--chart-down");
+  PALETTE.upText = v("--up-text");
+  PALETTE.downText = v("--down-text");
+  PALETTE.ratingStrongBuy = v("--rating-strong-buy");
+  PALETTE.ratingBuy = v("--rating-buy");
+  PALETTE.ratingHold = v("--rating-hold");
+  PALETTE.ratingSell = v("--rating-sell");
+  PALETTE.ratingStrongSell = v("--rating-strong-sell");
 }
 readPalette();
 
-Chart.defaults.font.family = "'Inter', ui-sans-serif, system-ui, sans-serif";
+const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+function syncChartMotion() {
+  Chart.defaults.animation = motionQuery.matches ? false : { duration: 420 };
+}
+syncChartMotion();
+motionQuery.addEventListener?.("change", syncChartMotion);
+
+Chart.defaults.font.family = '"Nunito Sans", ui-sans-serif, system-ui, sans-serif';
 Chart.defaults.font.size = 11;
 Chart.defaults.color = PALETTE.inkDim;
 Chart.defaults.borderColor = PALETTE.line;
@@ -1318,6 +1552,14 @@ function applyTheme(theme) {
   readPalette();
   Chart.defaults.color = PALETTE.inkDim;
   Chart.defaults.borderColor = PALETTE.line;
+  const themeBtn = document.getElementById("theme-toggle");
+  if (themeBtn) {
+    const label = theme === "light" ? "Switch to dark mode" : "Switch to light mode";
+    themeBtn.setAttribute("aria-label", label);
+    themeBtn.title = label;
+  }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", theme === "light" ? "#F4EFE3" : "#101E17");
   // Redraw any open analysis charts with new palette
   if (state.lastAnalyze) {
     destroyCharts();
@@ -1325,6 +1567,7 @@ function applyTheme(theme) {
     buildRsiChart(state.lastAnalyze.series);
     buildMacdChart(state.lastAnalyze.series);
   }
+  if (_tradingPnlDays) _buildTradingPnlChart(_tradingPnlDays);
   // Re-mount TradingView widget if visible (it bakes the theme into the iframe)
   const tvBody = document.getElementById("widget-tradingview-body");
   if (tvBody && tvBody.children.length && state.currentTicker && enabledWidgets.includes("tradingview")) {
@@ -1384,7 +1627,12 @@ function timeAgo(iso) {
 const KNOWN_TABS = ["alerts", "trading", "bullseye", "analysis", "dashboard", "watchlist", "sectors", "movers", "ai", "learn"];
 function setTab(name) {
   if (!KNOWN_TABS.includes(name)) name = "alerts";
-  document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll(".tab-btn").forEach(b => {
+    const on = b.dataset.tab === name;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+    b.tabIndex = on ? 0 : -1;
+  });
   document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === `tab-${name}`));
   // Persist everything but Learn — after reading the help you want your
   // real view back on reload, not the help page.
@@ -1408,6 +1656,26 @@ function setTab(name) {
 }
 window.setTab = setTab;
 document.querySelectorAll(".tab-btn").forEach(b => b.addEventListener("click", () => setTab(b.dataset.tab)));
+{
+  const tabList = document.querySelector(".side-nav-tabs");
+  tabList?.addEventListener("keydown", (e) => {
+    const tabs = [...tabList.querySelectorAll('[role="tab"]')];
+    const i = tabs.indexOf(document.activeElement);
+    if (i < 0) return;
+    const horizontal = window.matchMedia("(max-width: 767px)").matches;
+    const prevKey = horizontal ? "ArrowLeft" : "ArrowUp";
+    const nextKey = horizontal ? "ArrowRight" : "ArrowDown";
+    let n = null;
+    if (e.key === prevKey) n = (i - 1 + tabs.length) % tabs.length;
+    else if (e.key === nextKey) n = (i + 1) % tabs.length;
+    else if (e.key === "Home") n = 0;
+    else if (e.key === "End") n = tabs.length - 1;
+    else return;
+    e.preventDefault();
+    setTab(tabs[n].dataset.tab);
+    tabs[n].focus();
+  });
+}
 {
   const nav = document.getElementById("side-nav"), toggle = document.getElementById("nav-toggle");
   const apply = (collapsed) => {
@@ -1490,14 +1758,14 @@ function destroyCharts() {
 function commonAxis() {
   return {
     grid: { color: PALETTE.grid, drawBorder: false },
-    ticks: { color: PALETTE.inkFaint, maxTicksLimit: 8, callback: function(v){ return String(this.getLabelForValue(v)).slice(0,10); } },
+    ticks: { color: PALETTE.inkDim, maxTicksLimit: 8, callback: function(v){ return String(this.getLabelForValue(v)).slice(0,10); } },
   };
 }
 
 function commonTooltip() {
   return {
     backgroundColor: PALETTE.tooltipBg,
-    titleColor: PALETTE.ink, bodyColor: PALETTE.inkDim,
+    titleColor: PALETTE.tooltipInk, bodyColor: PALETTE.tooltipDim,
     borderColor: PALETTE.lineSt, borderWidth: 1, padding: 10, displayColors: true,
   };
 }
@@ -1505,12 +1773,12 @@ function commonTooltip() {
 function buildPriceChart(series) {
   const ctx = document.getElementById("price-chart");
   const datasets = [
-    { label: "Close",    data: series.close,    borderColor: PALETTE.brand,  backgroundColor: "rgba(59,130,246,0.08)", borderWidth: 2, pointRadius: 0, tension: 0.2, fill: true },
-    { label: "SMA 20",   data: series.SMA20,    borderColor: PALETTE.warn,   borderWidth: 1.25, pointRadius: 0, borderDash: [4,3] },
-    { label: "SMA 50",   data: series.SMA50,    borderColor: PALETTE.up,     borderWidth: 1.25, pointRadius: 0, borderDash: [4,3] },
-    { label: "SMA 200",  data: series.SMA200,   borderColor: PALETTE.accent, borderWidth: 1.25, pointRadius: 0, borderDash: [4,3] },
-    { label: "BB upper", data: series.BB_upper, borderColor: "rgba(154,163,178,0.45)", borderWidth: 1, pointRadius: 0 },
-    { label: "BB lower", data: series.BB_lower, borderColor: "rgba(154,163,178,0.45)", borderWidth: 1, pointRadius: 0, fill: "-1", backgroundColor: "rgba(154,163,178,0.05)" },
+    { label: "Close",    data: series.close,    borderColor: PALETTE.chartClose,  backgroundColor: PALETTE.chartCloseFill, borderWidth: 2, pointRadius: 0, tension: 0.2, fill: true },
+    { label: "SMA 20",   data: series.SMA20,    borderColor: PALETTE.chartSma20,   borderWidth: 1.25, pointRadius: 0, borderDash: [6,3] },
+    { label: "SMA 50",   data: series.SMA50,    borderColor: PALETTE.chartSma50,   borderWidth: 1.25, pointRadius: 0, borderDash: [2,2] },
+    { label: "SMA 200",  data: series.SMA200,   borderColor: PALETTE.chartSma200,  borderWidth: 1.5, pointRadius: 0, borderDash: [1,3] },
+    { label: "BB upper", data: series.BB_upper, borderColor: PALETTE.chartBand, borderWidth: 1, pointRadius: 0 },
+    { label: "BB lower", data: series.BB_lower, borderColor: PALETTE.chartBand, borderWidth: 1, pointRadius: 0, fill: "-1", backgroundColor: PALETTE.chartBandFill },
   ].filter(d => d.data && d.data.some(v => v !== null));
 
   charts.price = new Chart(ctx, {
@@ -1535,9 +1803,9 @@ function buildRsiChart(series) {
     data: {
       labels: series.labels,
       datasets: [
-        { label: "RSI", data: series.RSI, borderColor: PALETTE.accent, backgroundColor: "rgba(6,182,212,0.08)", borderWidth: 2, pointRadius: 0, tension: 0.25, fill: true },
-        { label: "70 (overbought)", data: series.RSI.map(() => 70), borderColor: PALETTE.down, borderWidth: 1, pointRadius: 0, borderDash: [3,3] },
-        { label: "30 (oversold)",   data: series.RSI.map(() => 30), borderColor: PALETTE.up,   borderWidth: 1, pointRadius: 0, borderDash: [3,3] },
+        { label: "RSI", data: series.RSI, borderColor: PALETTE.chartRsi, backgroundColor: PALETTE.chartRsiFill, borderWidth: 2, pointRadius: 0, tension: 0.25, fill: true },
+        { label: "70 (overbought)", data: series.RSI.map(() => 70), borderColor: PALETTE.downText, borderWidth: 1, pointRadius: 0, borderDash: [3,3] },
+        { label: "30 (oversold)",   data: series.RSI.map(() => 30), borderColor: PALETTE.upText,   borderWidth: 1, pointRadius: 0, borderDash: [3,3] },
       ],
     },
     options: {
@@ -1554,21 +1822,30 @@ function buildRsiChart(series) {
 function buildMacdChart(series) {
   const ctx = document.getElementById("macd-chart");
   const histColors = series.MACD_hist.map(v =>
-    v === null ? "rgba(0,0,0,0)" : (v >= 0 ? "rgba(34,197,94,0.65)" : "rgba(239,68,68,0.65)"));
+    v === null ? "rgba(0,0,0,0)" : (v >= 0 ? PALETTE.chartUp : PALETTE.chartDown));
   charts.macd = new Chart(ctx, {
     data: {
       labels: series.labels,
       datasets: [
         { type: "bar",  label: "Histogram", data: series.MACD_hist,   backgroundColor: histColors, borderWidth: 0, order: 3 },
-        { type: "line", label: "MACD",      data: series.MACD,        borderColor: PALETTE.brand, borderWidth: 2,    pointRadius: 0, tension: 0.25, order: 1 },
-        { type: "line", label: "Signal",    data: series.MACD_signal, borderColor: PALETTE.warn,  borderWidth: 1.5,  pointRadius: 0, tension: 0.25, order: 2 },
+        { type: "line", label: "MACD",      data: series.MACD,        borderColor: PALETTE.chartMacd, borderWidth: 2,    pointRadius: 0, tension: 0.25, order: 1 },
+        { type: "line", label: "Signal",    data: series.MACD_signal, borderColor: PALETTE.chartSignal,  borderWidth: 1.5,  pointRadius: 0, tension: 0.25, order: 2 },
       ],
     },
     options: {
       responsive: true, maintainAspectRatio: false,
       plugins: {
         legend: { position: "bottom", labels: { boxWidth: 8, color: PALETTE.inkDim, font: { size: 10 } } },
-        tooltip: commonTooltip(),
+        tooltip: { ...commonTooltip(), callbacks: {
+          label(c) {
+            const y = c.parsed.y;
+            if (c.dataset.label === "Histogram" && y != null) {
+              const dir = y > 0 ? "gain" : y < 0 ? "loss" : "flat";
+              return `Histogram (${dir}): ${y}`;
+            }
+            return `${c.dataset.label}: ${y}`;
+          },
+        } },
       },
       scales: { y: { ...commonAxis(), position: "right" }, x: commonAxis() },
     },
@@ -1960,11 +2237,11 @@ async function renderAnalysts(ticker) {
       const total = d.ratings.strong_buy + d.ratings.buy + d.ratings.hold + d.ratings.sell + d.ratings.strong_sell;
       if (total > 0) {
         const segs = [
-          { v: d.ratings.strong_buy,  c: "#16A34A", l: "Strong buy" },
-          { v: d.ratings.buy,         c: "#22C55E", l: "Buy" },
-          { v: d.ratings.hold,        c: "#9AA3B2", l: "Hold" },
-          { v: d.ratings.sell,        c: "#F87171", l: "Sell" },
-          { v: d.ratings.strong_sell, c: "#DC2626", l: "Strong sell" },
+          { v: d.ratings.strong_buy,  c: "var(--rating-strong-buy)", l: "Strong buy" },
+          { v: d.ratings.buy,         c: "var(--rating-buy)", l: "Buy" },
+          { v: d.ratings.hold,        c: "var(--rating-hold)", l: "Hold" },
+          { v: d.ratings.sell,        c: "var(--rating-sell)", l: "Sell" },
+          { v: d.ratings.strong_sell, c: "var(--rating-strong-sell)", l: "Strong sell" },
         ];
         bar = `
           <div class="mb-3">
@@ -2004,8 +2281,8 @@ async function renderAnalysts(ticker) {
 
 // ----- Sentiment rendering helpers -----
 const SENTIMENT_DOT = {
-  positive: "background: var(--up);   box-shadow: 0 0 0 3px rgba(34,197,94,0.18);",
-  negative: "background: var(--down); box-shadow: 0 0 0 3px rgba(239,68,68,0.18);",
+  positive: "background: var(--up);   box-shadow: 0 0 0 3px var(--up-glow);",
+  negative: "background: var(--down); box-shadow: 0 0 0 3px var(--down-glow);",
   neutral:  "background: var(--ink-faint);",
 };
 const SENTIMENT_TEXT = { positive: "val-up", negative: "val-down", neutral: "text-ink-dim" };
@@ -2402,7 +2679,7 @@ function rowHTML(it) {
       <td class="py-2.5 px-4 mono font-semibold text-ink">${escapeHTML(it.ticker)}</td>
       <td class="py-2.5 px-4 text-down text-xs" colspan="6">${escapeHTML(it.error)}</td>
       <td class="py-2.5 px-4 text-right">
-        <button class="watchlist-remove text-ink-faint hover:text-down" data-ticker="${escapeHTML(it.ticker)}" title="Remove">✕</button>
+        <button class="watchlist-remove text-ink-dim hover:text-down" data-ticker="${escapeHTML(it.ticker)}" title="Remove ${escapeHTML(it.ticker)}" aria-label="Remove ${escapeHTML(it.ticker)}">✕</button>
       </td>
     </tr>`;
   }
@@ -2420,7 +2697,7 @@ function rowHTML(it) {
     <td class="py-2.5 px-4 text-right mono ${mo.cls} hidden md:table-cell">${mo.txt}</td>
     <td class="py-2.5 px-4 text-center"><span class="text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded-full ${verdictCls}">${verdictTxt}</span></td>
     <td class="py-2.5 px-4 text-right">
-      <button class="watchlist-remove text-ink-faint hover:text-down" data-ticker="${escapeHTML(it.ticker)}" title="Remove">✕</button>
+      <button class="watchlist-remove text-ink-dim hover:text-down" data-ticker="${escapeHTML(it.ticker)}" title="Remove ${escapeHTML(it.ticker)}" aria-label="Remove ${escapeHTML(it.ticker)}">✕</button>
     </td>
   </tr>`;
 }
@@ -2611,11 +2888,11 @@ function tallySegments(tally) {
   const total = (tally.bullish || 0) + (tally["lean-bullish"] || 0) + (tally.neutral || 0) + (tally["lean-bearish"] || 0) + (tally.bearish || 0);
   if (!total) return "";
   const segs = [
-    { v: tally.bullish || 0,        c: "#16A34A" },
-    { v: tally["lean-bullish"] || 0,c: "#22C55E" },
-    { v: tally.neutral || 0,        c: "#5F6A7D" },
-    { v: tally["lean-bearish"] || 0,c: "#F87171" },
-    { v: tally.bearish || 0,        c: "#DC2626" },
+    { v: tally.bullish || 0,        c: "var(--rating-strong-buy)" },
+    { v: tally["lean-bullish"] || 0,c: "var(--rating-buy)" },
+    { v: tally.neutral || 0,        c: "var(--rating-hold)" },
+    { v: tally["lean-bearish"] || 0,c: "var(--rating-sell)" },
+    { v: tally.bearish || 0,        c: "var(--rating-strong-sell)" },
   ];
   return segs.map(s => s.v > 0 ? `<div class="tally-seg" style="width:${(s.v/total*100).toFixed(2)}%; background:${s.c};"></div>` : "").join("");
 }
@@ -2856,14 +3133,22 @@ async function refreshMovers(force = false) {
 document.querySelectorAll(".movers-tab-btn").forEach(b => {
   b.addEventListener("click", () => {
     activeMoversTab = b.dataset.moversTab;
-    document.querySelectorAll(".movers-tab-btn").forEach(x => x.classList.toggle("active", x === b));
+    document.querySelectorAll(".movers-tab-btn").forEach(x => {
+      const on = x === b;
+      x.classList.toggle("active", on);
+      x.setAttribute("aria-selected", on ? "true" : "false");
+    });
     renderMoversTabContent();
   });
 });
 document.querySelectorAll(".signals-tab-btn").forEach(b => {
   b.addEventListener("click", () => {
     activeSignalsTab = b.dataset.signalsTab;
-    document.querySelectorAll(".signals-tab-btn").forEach(x => x.classList.toggle("active", x === b));
+    document.querySelectorAll(".signals-tab-btn").forEach(x => {
+      const on = x === b;
+      x.classList.toggle("active", on);
+      x.setAttribute("aria-selected", on ? "true" : "false");
+    });
     renderSignalsTabContent();
   });
 });
@@ -3189,7 +3474,7 @@ function renderAlertsWatchlist(tickers) {
     tickers.map(t => `
       <span class="chip rounded-full inline-flex items-center gap-2 px-3 py-1 text-xs">
         <span class="mono font-semibold text-ink">${escapeHTML(t)}</span>
-        <button class="alerts-remove text-ink-faint hover:text-down ml-1" data-ticker="${escapeHTML(t)}" title="Remove">✕</button>
+        <button class="alerts-remove text-ink-dim hover:text-down ml-1" data-ticker="${escapeHTML(t)}" title="Remove ${escapeHTML(t)}" aria-label="Remove ${escapeHTML(t)} from alert watchlist">✕</button>
       </span>`).join("")
   }</div>`;
   el.querySelectorAll(".alerts-remove").forEach(btn => {
@@ -3732,7 +4017,8 @@ async function refreshAlerts() {
 function _fmtUsd(v) {
   if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
   const n = Number(v);
-  return `${n < 0 ? "-" : ""}$${Math.abs(n).toFixed(2)}`;
+  const sign = n > 0 ? "+" : n < 0 ? "-" : "";
+  return `${sign}$${Math.abs(n).toFixed(2)}`;
 }
 function _pnlCls(v) { return Number(v) > 0 ? "val-up" : Number(v) < 0 ? "val-down" : "text-ink-dim"; }
 
@@ -3931,6 +4217,7 @@ async function refreshTradingSummaries() {
 }
 
 let _tradingPnlChart = null;
+let _tradingPnlDays = null;
 
 let _perfReqSeq = 0;
 async function refreshTradingPerf() {
@@ -3967,6 +4254,7 @@ async function refreshTradingPerf() {
 function _buildTradingPnlChart(days) {
   const ctx = document.getElementById("trading-pnl-chart");
   if (!ctx) return;
+  _tradingPnlDays = days;
   if (_tradingPnlChart) { _tradingPnlChart.destroy(); _tradingPnlChart = null; }
   if (!days.length) return;
   const labels = days.map(b => b.date.slice(5));            // MM-DD
@@ -3974,13 +4262,13 @@ function _buildTradingPnlChart(days) {
   const cumulative = days.map(b => b.cumulative);
   // Signed daily bars use the same up/down treatment as the MACD histogram;
   // sign is also position-encoded (bars rise/fall from the zero baseline).
-  const barColors = daily.map(v => v >= 0 ? "rgba(34,197,94,0.65)" : "rgba(239,68,68,0.65)");
+  const barColors = daily.map(v => v >= 0 ? PALETTE.chartUp : PALETTE.chartDown);
   _tradingPnlChart = new Chart(ctx, {
     data: {
       labels,
       datasets: [
-        { type: "line", label: "Cumulative P&L", data: cumulative, borderColor: PALETTE.brand,
-          backgroundColor: "rgba(59,130,246,0.08)", borderWidth: 2, pointRadius: 0,
+        { type: "line", label: "Cumulative P&L", data: cumulative, borderColor: PALETTE.chartClose,
+          backgroundColor: PALETTE.chartCloseFill, borderWidth: 2, pointRadius: 0,
           pointHitRadius: 8, tension: 0.25, fill: true },
         { type: "bar", label: "Daily P&L", data: daily, backgroundColor: barColors,
           borderRadius: 4, maxBarThickness: 26 },
@@ -4480,6 +4768,7 @@ document.getElementById("trading-date").value = new Date().toISOString().slice(0
   let saved = null;
   try { saved = localStorage.getItem("ui.tab"); } catch {}
   setTab(KNOWN_TABS.includes(fromHash) ? fromHash : (KNOWN_TABS.includes(saved) ? saved : "alerts"));
+  applyTheme(document.documentElement.dataset.theme === "light" ? "light" : "dark");
 })();
 </script>
 </body>
