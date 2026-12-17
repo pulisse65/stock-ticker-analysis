@@ -435,6 +435,11 @@ body = {"source": "bullseye", "predictions": [
 ]}
 resp = client.post("/purgatory/external-predictions", json=body)
 check("post without token -> 401", resp.status_code == 401, str(resp.status_code))
+_saved_be = main.BULLSEYE_ENABLED
+main.BULLSEYE_ENABLED = False
+resp = client.post("/purgatory/external-predictions", json=body, headers={"X-Signal-Token": "t0k"})
+check("bullseye off -> 503, no rows", resp.status_code == 503 and fake.store["upserts"] == [], str(resp.status_code))
+main.BULLSEYE_ENABLED = True
 resp = client.post("/purgatory/external-predictions", json=body, headers={"X-Signal-Token": "t0k"})
 j = resp.json()
 check("post accepted 2, rejected 4", resp.status_code == 200 and j["accepted"] == 2 and len(j["rejected"]) == 4, str(j))
@@ -463,6 +468,7 @@ main._supabase_client = None
 resp = client.post("/purgatory/score-daily-predictions")
 check("force-score without Supabase -> 503", resp.status_code == 503, str(resp.status_code))
 main.EXTERNAL_SIGNAL_TOKEN, main._supabase_client = _saved_tok, _saved_sb
+main.BULLSEYE_ENABLED = _saved_be
 
 # ---- live time-of-day window gate (2026-10-06) ----
 print("LIVE WINDOW:")
@@ -626,7 +632,8 @@ check("wilson: 10/20 -> ~0.30", 0.29 < tsla["all"]["wilson_lo"] < 0.31, str(tsla
 check("paper fills attach (paper only), window split", tsla["paper"]["fills"] == 2 and tsla["paper"]["pnl"] == 60.0 and tsla["paper"]["stops"] == 1 and tsla["paper"]["fills_window"] == 1 and tsla["paper"]["pnl_window"] == -40.0, str(tsla["paper"]))
 check("flags: live + trading", tsla["flags"] == {"live": True, "disabled": False, "trading": True} and qqq["flags"]["trading"] is False)
 check("spark is a rolling win-rate series ending at 0", tsla["momentum"]["spark"][0] == 1.0 and tsla["momentum"]["spark"][-1] == 0.0 and len(tsla["momentum"]["spark"]) == 20)
-check("net f15 subtracts spread", abs(qqq["all"]["avg_net_f15"] - 0.25) < 1e-9, str(qqq["all"]["avg_net_f15"]))
+check("net f15 subtracts spread and fees",
+      abs(qqq["all"]["avg_net_f15"] - (0.3 - main._signal_round_trip_cost_pct())) < 1e-9, str(qqq["all"]["avg_net_f15"]))
 check("wilson helper: n=0 -> None", main._wilson_lower(0, 0) is None)
 _saved_sb2 = main._supabase_client; main._supabase_client = None
 resp = client.get("/purgatory/leaderboard")
@@ -947,19 +954,33 @@ check("directions csv: 'call' -> {'call'}", main._parse_direction_csv() == {"cal
 _os.environ["TRADING_DIRECTIONS"] = "Put, CALL"
 check("directions csv: case/space tolerant", main._parse_direction_csv() == {"call", "put"})
 _os.environ["TRADING_DIRECTIONS"] = "bogus"
-check("directions csv: unknown-only falls back to both", main._parse_direction_csv() == {"call", "put"})
+check("directions csv: unknown-only falls back to calls (puts stay off)", main._parse_direction_csv() == {"call"})
 _os.environ.pop("TRADING_DIRECTIONS", None)
-check("directions csv: unset -> both", main._parse_direction_csv() == {"call", "put"})
+check("directions csv: unset -> calls only", main._parse_direction_csv() == {"call"})
 if _saved_env_dir is not None: _os.environ["TRADING_DIRECTIONS"] = _saved_env_dir
 _saved_dirs, _saved_en3, _saved_sel = main.TRADING_DIRECTIONS, main.ALPACA_TRADING_ENABLED, main._select_option_contract
 _calls = []
 main.TRADING_DIRECTIONS = {"call"}; main.ALPACA_TRADING_ENABLED = True
 main._select_option_contract = lambda *a, **k: _calls.append(a) or None
 _saved_alp = main._alpaca_enabled; main._alpaca_enabled = lambda: True
-main._maybe_place_trade_for_signal({"strategy": "purgatory", "ticker": "AAPL", "signal": "put", "price": 100.0, "bar_time": "2026-10-21T14:00:00+00:00"})
+main._maybe_place_trade_for_signal({"strategy": "purgatory", "ticker": "TSLA", "signal": "put", "price": 100.0, "bar_time": "2026-10-21T14:00:00+00:00"})
 check("direction gate: put signal places nothing when only calls are enabled", _calls == [], str(_calls))
 main._maybe_place_trade_for_signal({"strategy": "purgatory", "ticker": "AAPL", "signal": "call", "price": 100.0, "bar_time": "2026-10-21T14:00:00+00:00"})
+check("direction gate: AAPL call stays halted", _calls == [], str(_calls))
+main._maybe_place_trade_for_signal({"strategy": "purgatory", "ticker": "TSLA", "signal": "call", "price": 100.0, "bar_time": "2026-10-21T14:00:00+00:00"})
 check("direction gate: call signal still reaches contract selection", len(_calls) == 1, str(_calls))
+main._maybe_place_trade_for_signal({"strategy": "orb_ntz", "ticker": "QQQ", "signal": "put", "price": 100.0, "bar_time": "2026-10-21T14:01:00+00:00"})
+main._maybe_place_trade_for_signal({"strategy": "vwap_reclaim", "ticker": "ORCL", "signal": "put", "price": 100.0, "bar_time": "2026-10-21T14:02:00+00:00"})
+main._maybe_place_trade_for_signal({"strategy": "purgatory", "ticker": "SPCX", "signal": "put", "price": 100.0, "bar_time": "2026-10-21T14:03:00+00:00"})
+main._maybe_place_trade_for_signal({"strategy": "vwap_reclaim", "ticker": "TSLA", "signal": "put", "price": 100.0, "bar_time": "2026-10-21T14:04:00+00:00"})
+main._maybe_place_trade_for_signal({"strategy": "pd_level", "ticker": "MSFT", "signal": "call", "price": 100.0, "bar_time": "2026-10-21T14:05:00+00:00"})
+main._maybe_place_trade_for_signal({"strategy": "ema_pullback", "ticker": "MSFT", "signal": "call", "price": 100.0, "bar_time": "2026-10-21T14:06:00+00:00"})
+check("paper exceptions: orb_ntz put, vwap_reclaim ORCL put, purgatory SPCX put, pd_level call; not vwap_reclaim TSLA or ema_pullback",
+      [c[0] for c in _calls] == ["TSLA", "QQQ", "ORCL", "SPCX", "MSFT"], str(_calls))
+check("live gate ignores the paper put exceptions and the AAPL halt",
+      main._paper_direction_allowed("orb_ntz", "QQQ", "put") and not main._live_direction_allowed("orb_ntz", "QQQ", "put")
+      and not main._live_direction_allowed("purgatory", "AAPL", "call")
+      and not main._paper_direction_allowed("purgatory", "AAPL", "call"))
 main.TRADING_DIRECTIONS, main.ALPACA_TRADING_ENABLED, main._select_option_contract, main._alpaca_enabled = _saved_dirs, _saved_en3, _saved_sel, _saved_alp
 resp = client.get("/purgatory/status")
 check("status reports trading_directions", resp.status_code == 200 and sorted(resp.json().get("trading_directions") or []) == sorted(main.TRADING_DIRECTIONS), str(resp.json().get("trading_directions")))
@@ -1224,10 +1245,12 @@ main._swing_rows = lambda: None
 import pandas as _pd2
 _is_weekday_hours = _pd2.Timestamp.now(tz="America/New_York").weekday() <= 4 and _pd2.Timestamp.now(tz="America/New_York").strftime("%H:%M") >= "09:35"
 _h1 = main._maybe_run_swing_rebalance()
+if _is_weekday_hours:
+    # Assert before the data-missing pass, which is the one allowed to post.
+    check("hook: unknown marker state -> no action, no Slack", _h1 is None and _slack2 == [], str(_slack2))
 main._swing_rows = lambda: []; main._swing_targets = lambda: _tg_bad; main._swing_holdings = lambda: {"QCOM": {"qty": 11}}
 _h2 = main._maybe_run_swing_rebalance(); _h3 = main._maybe_run_swing_rebalance()
 if _is_weekday_hours:
-    check("hook: unknown marker state -> no action, no Slack", _h1 is None and _slack2 == [], str(_slack2))
     check("hook: data missing -> error returned, ONE Slack warning for the week, no repeat", "error" in (_h2 or {}) and "error" in (_h3 or {}) and len(_slack2) == 1 and "not run" in _slack2[0], str(_slack2))
 else:
     check("hook: outside the weekday window it is inert (test ran off-hours)", _h1 is None and _h2 is None and _slack2 == [])
@@ -1320,7 +1343,7 @@ main._quote_snapshot = lambda sym: {"bid": 1.40, "ask": 1.50, "mid": 1.45, "spre
 main._alpaca_submit_market_order = lambda sym, qty, side, paper=True: _mkt.append((sym, qty, paper)) or {"id": "m1", "status": "accepted"}
 main._alpaca_submit_limit_order = lambda sym, qty, side, px, paper=True: _lim.append((sym, qty, px, paper)) or {"id": "l1", "status": "accepted"}
 main._persist_order_row = lambda row: _rows.append(row)
-_sig = {"strategy": "purgatory", "ticker": "AAPL", "signal": "call", "price": 340.0, "bar_time": "2026-11-09T14:30:00+00:00"}
+_sig = {"strategy": "purgatory", "ticker": "TSLA", "signal": "call", "price": 340.0, "bar_time": "2026-11-09T14:30:00+00:00"}
 main.ENTRY_ORDER_TYPE = "market"; main.ALPACA_PAPER = True
 main._maybe_place_trade_for_signal(_sig)
 check("entry A/B: market mode -> market order, row tagged entry_order_type=market", _lim == [] and len(_mkt) == 1 and _rows[-1]["raw"].get("entry_order_type") == "market", f"{_mkt} {_lim}")
@@ -1433,7 +1456,7 @@ main._alpaca_close_position = lambda sym, paper=True, qty=None: (_xclose.append(
 main._pead_log = lambda r: _xlog.append(r)
 main._post_slack_text = lambda *a, **k: _xslack.append(a)
 main._now_et_date = lambda: _dt(2026, 12, 3).date()
-main._pead_entry_done_mem = "2026-12-03"; main._pead_exit_done_mem = None
+main._pead_entry_done_mem = "2026-12-03"; main._pead_exit_done_mem = None; main._pead_overdue_done_mem = None
 _r = main._maybe_run_pead(now=_pd.Timestamp("2026-12-03 15:49", tz=main._ET))
 check("pead hook 15:49 ET: before the exit gate -> no close", _xclose == [], str(_xclose))
 try:
@@ -1450,8 +1473,22 @@ _xclose.clear(); _xlog.clear(); main._pead_exit_done_mem = None; main._pead_entr
 main._now_et_date = lambda: _dt(2026, 12, 14).date()
 _r = main._maybe_run_pead(now=_pd.Timestamp("2026-12-14 15:50", tz=main._ET))
 check("pead hook: overdue position (exit 12-03) closes on a later session", _xclose == [("TGT", True, 12)] and _xlog and _xlog[0]["session_key"] == "2026-12-14", str(_xclose))
+# past the due date: sell on the next pass after the open, not at the next 15:50
+_xclose.clear(); _xlog.clear(); _xslack.clear()
+main._pead_exit_done_mem = None; main._pead_overdue_done_mem = None
+main._pead_entry_done_mem = "2026-12-16"
+main._now_et_date = lambda: _dt(2026, 12, 16).date()
+_r = main._maybe_run_pead(now=_pd.Timestamp("2026-12-16 09:29", tz=main._ET))
+check("pead hook 09:29: overdue position waits for the open", _xclose == [], str(_xclose))
+_r = main._maybe_run_pead(now=_pd.Timestamp("2026-12-16 10:00", tz=main._ET))
+check("pead hook 10:00: overdue position closes on the next pass and does not consume the 15:50 slot",
+      _xclose == [("TGT", True, 12)] and main._pead_exit_done_mem is None and main._pead_overdue_done_mem == "2026-12-16",
+      str((_xclose, main._pead_exit_done_mem, main._pead_overdue_done_mem)))
+_r = main._maybe_run_pead(now=_pd.Timestamp("2026-12-16 10:05", tz=main._ET))
+check("pead hook: second morning pass does not sell the overdue position again", _xclose == [("TGT", True, 12)], str(_xclose))
 # broker unreachable -> nothing logged, session NOT marked done, retried next pass
-_xclose.clear(); _xlog.clear(); main._pead_exit_done_mem = None
+_xclose.clear(); _xlog.clear(); main._pead_exit_done_mem = None; main._pead_overdue_done_mem = None
+main._now_et_date = lambda: _dt(2026, 12, 14).date()
 main._alpaca_close_position = lambda sym, paper=True, qty=None: None
 _r = main._maybe_run_pead(now=_pd.Timestamp("2026-12-14 15:51", tz=main._ET))
 check("pead hook: close fails -> no sell row, exit stays pending for retry", _xlog == [] and main._pead_exit_done_mem is None, str(main._pead_exit_done_mem))
@@ -1459,7 +1496,31 @@ _r = main._maybe_run_pead(now=_pd.Timestamp("2026-12-12 15:51", tz=main._ET))
 check("pead hook: Saturday -> inert", _r is None)
 (main.PEAD_ENABLED, main._pead_rows, main._alpaca_enabled, main._supabase_client, main._pead_entries_async,
  main._alpaca_close_position, main._pead_log, main._post_slack_text, main._now_et_date) = _svx
-main._pead_entry_done_mem = None; main._pead_exit_done_mem = None
+main._pead_entry_done_mem = None; main._pead_exit_done_mem = None; main._pead_overdue_done_mem = None
+
+
+# ---------------- 15-minute outcome label + stop price ----------------
+check("outcome: +15m net of spread and fees, not the best print in the window",
+      main._classify_hold_outcome(0.20) == "win" and main._classify_hold_outcome(0.12) == "flat"
+      and main._classify_hold_outcome(0.16) == "win" and main._classify_hold_outcome(-0.05) == "loss"
+      and main._classify_hold_outcome(None) is None)
+check("outcome: a +30m spike does not create a win when +15m does not clear",
+      main._classify_hold_outcome(0.0) == "flat")
+check("stop price rounds up to the option tick, never looser than 15%",
+      main._option_stop_price(2.00, 15) == 1.70 and main._option_stop_price(4.00, 15) == 3.40
+      and main._option_stop_price(6.10, 15) == 5.20)
+_mkt_act = main._stop_action(2.00, 1.70, 1.80, 15)
+_rest_act = main._stop_action(2.00, 1.71, 1.80, 15)
+_nobid = main._stop_action(2.00, None, 1.90, 15)
+check("stop action: bid through the line market-exits; bid above it rests a stop; no bid does not rest",
+      _mkt_act[0] == "market" and _mkt_act[3] == "option_bid"
+      and _rest_act[0] == "rest" and _nobid[0] == "skip", str((_mkt_act, _rest_act, _nobid)))
+check("benched strategies are out of the default enabled set; pd_level still trades; bullseye off",
+      not ({"ema_pullback", "vwap_reversion", "bb_squeeze", "market_wave"} & main.STRATEGIES_ENABLED)
+      and "pd_level" in main.STRATEGIES_TRADING and "purgatory" in main.STRATEGIES_TRADING
+      and main.BULLSEYE_ENABLED is False and "call" in main.TRADING_DIRECTIONS and "put" not in main.TRADING_DIRECTIONS)
+check("leaderboard win definition is the 15-minute exit",
+      "15-minute" in main._outcome_win_def() and "30" not in main._outcome_win_def())
 
 
 print(f"\n{passed} passed, {failed} failed")
