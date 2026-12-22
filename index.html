@@ -3904,7 +3904,7 @@ let _lbData = null;
 const _LB_TIPS = {
   pair: "Ticker, strategy badge (hover it for what the detector looks for) and side. LIVE = trades real money; muted = disabled by hand or by the 30-day auto-disable gate; $ = a trading strategy with paper fills.",
   all_n: "All-time honest-scored signals for this pair, and the number of distinct sessions they span. Many signals in few sessions move together — treat the session count as the real sample size.",
-  all_wr: "All-time win rate = wins ÷ (wins + losses + flats). A win means the stock's best favourable move within 30 minutes cleared +0.10% after the assumed spread. This measures the stock, not an option's P&L.",
+  all_wr: "All-time win rate = wins ÷ (wins + losses + flats). A win means the stock was still favourable at a 15-minute exit by more than +0.10% after the option spread and regulatory fees. This measures the stock, not an option's P&L. Older rows were relabeled off the best-print-within-30-minutes rule.",
   wilson: "Wilson 95% lower bound on the all-time win rate: the rate we can be confident the pair at least has. Shrinks hard for small n. Green at 0.55+, the level the promotion analysis treats as 'real'.",
   win_n: "Signals inside the recent window (W-L-F).",
   win_wr: "Win rate inside the recent window. Coloured against the pair's all-time rate: green if better, red if worse by more than 10 points.",
