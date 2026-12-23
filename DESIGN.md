@@ -94,7 +94,11 @@ Soft washes (`--up-soft`, `--down-soft`, `--brand-soft`, and their borders) back
 
 ## Shape and motif
 
-Cards and widgets are 14px rounds with a `--line-card` edge, no sheen, and a tight shadow (`0 1px 0 rgba(48,36,16,.06), 0 2px 6px rgba(48,36,16,.08)` in light; `0 1px 0 rgba(0,0,0,.35), 0 4px 12px rgba(0,0,0,.28)` in dark). Buttons, fields, selects, and nav items are 10px rounds. Ticker tags are 8px; strategy badges are 6px. Strategy chips are pills on desktop and 10px two-line tiles on mobile.
+Cards and widgets are 14px rounds with a `--line-card` edge, no sheen, and a tight shadow (`0 1px 0 rgba(48,36,16,.06), 0 2px 6px rgba(48,36,16,.08)` in light; `0 1px 0 rgba(0,0,0,.35), 0 4px 12px rgba(0,0,0,.28)` in dark). Buttons, fields, selects, and nav items are 10px rounds. Ticker tags are 8px; strategy badges and status labels are 6px. Strategy chips are pills on desktop and 10px two-line tiles on mobile. Status labels, including verdicts, use the tag shape. Pills are reserved for strategy state.
+
+Section headings and dashboard widgets use the same stroke line icons as the Alerts bell and book. Functional marks stay as signs: `▲` `▼`, `✓` `✗`, and the remove `✕`.
+
+Backfilled Bullseye rows keep full-contrast text, an inset row wash, and a "backfilled" tag. The forward-only progress fill is solid leaf when the Stage 2 gate is met and solid brand ink while it is not.
 
 The gold button is a flat `--brand-fill` with a `--brand-line-solid` edge. Disabled buttons use the off-chip fill, text, and dashed edge.
 
