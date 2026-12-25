@@ -796,6 +796,40 @@
       border-radius: 6px; padding: 2px 8px;
       font-size: 12px; font-weight: 700; line-height: 18px;
     }
+    .bet-filter-btn {
+      border: 1px solid var(--line-strong);
+      border-radius: 10px;
+      min-height: 34px;
+      padding: 4px 12px;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink-dim);
+      background: var(--bg-input);
+    }
+    .bet-filter-btn:hover { background: var(--bg-hover); color: var(--ink); }
+    .bet-filter-btn.active {
+      background: var(--bg-hover);
+      border-color: var(--brand-ink);
+      color: var(--ink);
+    }
+    .bets-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .bets-table th {
+      text-align: left; font-size: 11px; font-weight: 700; letter-spacing: .06em;
+      text-transform: uppercase; color: var(--ink-faint); background: var(--bg-inset);
+      padding: 8px 8px; white-space: nowrap;
+    }
+    .bets-table td { border-bottom: 1px solid var(--line); padding: 9px 8px; vertical-align: top; color: var(--ink-dim); }
+    .bets-table td.bet-main { color: var(--ink); font-weight: 600; }
+    .bet-card {
+      border: 1px solid var(--line-card); border-radius: 14px;
+      background: var(--bg-card); padding: 14px;
+    }
+    .bets-mobile { display: none; }
+    @media (max-width: 767px) {
+      .bet-filter-btn { min-height: 44px; }
+      .bets-desktop { display: none; }
+      .bets-mobile { display: grid; gap: 10px; }
+    }
     #clear-history-btn {
       border: 1px solid transparent; border-radius: 10px;
       padding: 4px 10px; min-height: 32px;
@@ -909,6 +943,7 @@
       <div class="side-nav-tabs" role="tablist" aria-label="Sections" aria-orientation="vertical">
       <button role="tab" id="tabbtn-alerts" class="tab-btn active" data-tab="alerts" aria-controls="tab-alerts" aria-selected="true" aria-label="Alerts" tabindex="0"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg><span class="tab-label">Alerts</span></button>
       <button role="tab" id="tabbtn-trading" class="tab-btn" data-tab="trading" aria-controls="tab-trading" aria-selected="false" aria-label="Trading" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg><span class="tab-label">Trading</span></button>
+      <button role="tab" id="tabbtn-betting" class="tab-btn" data-tab="betting" aria-controls="tab-betting" aria-selected="false" aria-label="Betting" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/><path d="M8 15h3"/><path d="M14 15h2"/></svg><span class="tab-label">Betting</span></button>
       <button role="tab" id="tabbtn-bullseye" class="tab-btn" data-tab="bullseye" aria-controls="tab-bullseye" aria-selected="false" aria-label="Bullseye" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg><span class="tab-label">Bullseye</span></button>
       <button role="tab" id="tabbtn-analysis" class="tab-btn" data-tab="analysis" aria-controls="tab-analysis" aria-selected="false" aria-label="Analysis" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span class="tab-label">Analysis</span></button>
       <button role="tab" id="tabbtn-dashboard" class="tab-btn" data-tab="dashboard" aria-controls="tab-dashboard" aria-selected="false" aria-label="Dashboard" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg><span class="tab-label">Dashboard</span></button>
@@ -1505,6 +1540,50 @@
       </section>
     </section>
 
+    <!-- ============================== BETTING TAB ============================== -->
+    <section id="tab-betting" role="tabpanel" aria-labelledby="tabbtn-betting" class="tab-panel space-y-5">
+      <section class="card">
+        <div class="flex items-start justify-between gap-4 flex-wrap mb-3">
+          <div>
+            <h2 class="section-heading font-semibold text-ink"><svg class="line-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/><path d="M8 15h3"/><path d="M14 15h2"/></svg>Betting book</h2>
+            <p class="text-xs text-ink-faint mt-0.5 max-w-2xl">Paper picks and real ProphetX bets, graded as results land. Real placed bets use a $1 stake; paper rows are the listed card at the recorded stake. Nothing here places a wager.</p>
+          </div>
+          <button id="betting-refresh-btn" type="button" class="btn-ghost px-3 py-1.5 text-sm">Refresh</button>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 mb-2">
+          <span class="text-[11px] font-bold uppercase tracking-wider text-ink-faint mr-1">Book</span>
+          <button type="button" class="bet-filter-btn active" data-bet-book="all" aria-pressed="true">All</button>
+          <button type="button" class="bet-filter-btn" data-bet-book="placed" aria-pressed="false">Real placed</button>
+          <button type="button" class="bet-filter-btn" data-bet-book="paper" aria-pressed="false">Paper picks</button>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-[11px] font-bold uppercase tracking-wider text-ink-faint mr-1">Status</span>
+          <button type="button" class="bet-filter-btn active" data-bet-status="all" aria-pressed="true">All</button>
+          <button type="button" class="bet-filter-btn" data-bet-status="pending" aria-pressed="false">Pending</button>
+          <button type="button" class="bet-filter-btn" data-bet-status="graded" aria-pressed="false">Graded</button>
+          <span id="betting-meta" class="text-xs text-ink-faint ml-auto"></span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h3 class="card-title mb-3">Overall performance</h3>
+        <div id="betting-tiles" class="grid grid-cols-2 lg:grid-cols-4 gap-3"></div>
+      </section>
+
+      <section class="card">
+        <h3 class="card-title mb-3">By bet type</h3>
+        <div id="betting-by-type" class="text-sm text-ink-dim">—</div>
+      </section>
+
+      <section class="card">
+        <div class="flex items-baseline justify-between gap-3 flex-wrap mb-3">
+          <h3 class="card-title">Bets</h3>
+          <div class="text-[11px] text-ink-faint">Pending rows stay open until a result is graded.</div>
+        </div>
+        <div id="betting-rows" class="text-sm text-ink-dim">—</div>
+      </section>
+    </section>
+
     <!-- ============================== BULLSEYE TAB ============================== -->
     <section id="tab-bullseye" role="tabpanel" aria-labelledby="tabbtn-bullseye" class="tab-panel space-y-5">
       <section class="card">
@@ -1871,7 +1950,7 @@ function timeAgo(iso) {
 // One setTab for everything: switches panels, lazy-loads the tab's data,
 // and persists the choice (localStorage + URL hash) so reloads and shared
 // links land on the same view. "learn" is reachable via the ? button only.
-const KNOWN_TABS = ["alerts", "trading", "bullseye", "analysis", "dashboard", "watchlist", "sectors", "movers", "ai", "learn"];
+const KNOWN_TABS = ["alerts", "trading", "betting", "bullseye", "analysis", "dashboard", "watchlist", "sectors", "movers", "ai", "learn"];
 function setTab(name) {
   if (!KNOWN_TABS.includes(name)) name = "alerts";
   document.querySelectorAll(".tab-btn").forEach(b => {
@@ -1892,6 +1971,7 @@ function setTab(name) {
   else if (name === "movers") refreshMovers(false);
   else if (name === "alerts") refreshAlerts();
   else if (name === "trading") refreshTrading();
+  else if (name === "betting") refreshBetting();
   else if (name === "bullseye") refreshBullseye();
   else if (name === "ai") {
     const aiTicker = document.getElementById("ai-ticker");
@@ -5020,6 +5100,173 @@ function attachTickerSearch(input, { onSubmit } = {}) {
 attachTickerSearch(document.getElementById("ticker"));
 attachTickerSearch(document.getElementById("dashboard-ticker"));
 attachTickerSearch(document.getElementById("watchlist-input"));
+
+// ===================== Betting tab =====================
+const _bettingState = { book: "all", status: "all" };
+
+function _betResultTag(result) {
+  const r = (result || "pending").toLowerCase();
+  const cls = r === "win" ? "v-bullish" : r === "loss" ? "v-bearish" : "v-neutral";
+  const label = r === "pending" ? "Pending" : r.charAt(0).toUpperCase() + r.slice(1);
+  return `<span class="status-tag ${cls}">${escapeHTML(label)}</span>`;
+}
+
+function _betBookTag(row) {
+  const placed = row.placed || row.tier === "placed";
+  return `<span class="status-tag v-neutral">${placed ? "Real" : "Paper"}</span>`;
+}
+
+function _betRoiText(roi) {
+  if (roi === null || roi === undefined || Number.isNaN(Number(roi))) return "—";
+  const n = Number(roi);
+  const sign = n > 0 ? "+" : n < 0 ? "−" : "";
+  return `${sign}${Math.abs(n).toFixed(1)}%`;
+}
+
+function _betTile(label, value, cls = "text-ink") {
+  return `<div class="border border-line rounded-lg p-3">
+    <div class="text-[11px] font-bold uppercase tracking-wider text-ink-faint">${label}</div>
+    <div class="text-lg font-semibold mono ${cls}">${value}</div>
+  </div>`;
+}
+
+function renderBetting(data) {
+  const s = data.summary || {};
+  const tiles = document.getElementById("betting-tiles");
+  const byType = document.getElementById("betting-by-type");
+  const rowsEl = document.getElementById("betting-rows");
+  const meta = document.getElementById("betting-meta");
+  if (!tiles || !byType || !rowsEl) return;
+
+  const record = `${s.record || "0-0-0"} · ${s.pending || 0} pending`;
+  tiles.innerHTML = [
+    _betTile("Record", escapeHTML(record)),
+    _betTile("Total staked", s.total_staked == null ? "—" : `$${Number(s.total_staked).toFixed(2)}`),
+    _betTile("Total profit", _fmtUsd(s.total_profit), _pnlCls(s.total_profit)),
+    _betTile("ROI", _betRoiText(s.roi_pct), _pnlCls(s.roi_pct)),
+  ].join("");
+
+  const types = ["moneyline", "spread", "total", "prop", "parlay"];
+  const breakdown = s.by_bet_type || {};
+  byType.innerHTML = `
+    <div class="hidden sm:block overflow-x-auto">
+      <table class="bets-table">
+        <thead><tr>
+          <th>Type</th><th>Record</th><th>Pending</th><th>Staked</th><th>Profit</th><th>ROI</th>
+        </tr></thead>
+        <tbody>${types.map(name => {
+          const b = breakdown[name] || {};
+          return `<tr>
+            <td class="bet-main">${escapeHTML(name)}</td>
+            <td class="mono">${escapeHTML(b.record || "0-0-0")}</td>
+            <td class="mono">${b.pending || 0}</td>
+            <td class="mono">$${Number(b.total_staked || 0).toFixed(2)}</td>
+            <td class="mono ${_pnlCls(b.total_profit)}">${_fmtUsd(b.total_profit || 0)}</td>
+            <td class="mono ${_pnlCls(b.roi_pct)}">${_betRoiText(b.roi_pct)}</td>
+          </tr>`;
+        }).join("")}</tbody>
+      </table>
+    </div>
+    <div class="sm:hidden grid gap-2">${types.map(name => {
+      const b = breakdown[name] || {};
+      return `<div class="border border-line rounded-lg p-3">
+        <div class="font-semibold text-ink">${escapeHTML(name)}</div>
+        <div class="text-xs text-ink-dim mt-1">${escapeHTML(b.record || "0-0-0")} · ${b.pending || 0} pending</div>
+        <div class="text-xs mono mt-1">Staked $${Number(b.total_staked || 0).toFixed(2)} · ${_fmtUsd(b.total_profit || 0)} · ROI ${_betRoiText(b.roi_pct)}</div>
+      </div>`;
+    }).join("")}</div>`;
+
+  const bets = data.bets || [];
+  if (meta) meta.textContent = `${bets.length} shown · ${s.count || 0} in this book`;
+  if (!bets.length) {
+    rowsEl.innerHTML = `<span class="text-ink-faint">No bets match these filters.</span>`;
+    return;
+  }
+
+  const desktop = `
+    <div class="bets-desktop overflow-x-auto">
+      <table class="bets-table">
+        <thead><tr>
+          <th>Bet</th><th>Matchup</th><th>Sport</th><th>Type</th><th>Book</th>
+          <th>Odds</th><th>Stake</th><th>Result</th><th>Profit</th><th>Start</th><th>Notes</th>
+        </tr></thead>
+        <tbody>${bets.map(b => `<tr>
+          <td class="bet-main">${escapeHTML(b.bet || "")}<div class="text-[11px] text-ink-faint font-medium">${escapeHTML(b.slate || "")}</div></td>
+          <td>${escapeHTML(b.matchup || "")}</td>
+          <td>${escapeHTML(b.sport || "")}</td>
+          <td>${escapeHTML(b.bet_type || "")}</td>
+          <td>${_betBookTag(b)}</td>
+          <td class="mono">${escapeHTML(b.odds || "")}</td>
+          <td class="mono">$${Number(b.stake || 0).toFixed(2)}</td>
+          <td>${_betResultTag(b.result)}</td>
+          <td class="mono ${_pnlCls(b.profit)}">${b.profit == null ? "—" : _fmtUsd(b.profit)}</td>
+          <td class="mono whitespace-nowrap">${escapeHTML(b.start_et || "")}</td>
+          <td class="text-xs">${escapeHTML(b.notes || "—")}</td>
+        </tr>`).join("")}</tbody>
+      </table>
+    </div>`;
+
+  const mobile = `<div class="bets-mobile">${bets.map(b => `
+    <article class="bet-card">
+      <div class="flex items-start justify-between gap-2">
+        <div>
+          <div class="font-semibold text-ink">${escapeHTML(b.bet || "")}</div>
+          <div class="text-xs text-ink-faint mt-0.5">${escapeHTML(b.matchup || "")}</div>
+        </div>
+        ${_betResultTag(b.result)}
+      </div>
+      <div class="flex flex-wrap gap-1.5 mt-2">
+        ${_betBookTag(b)}
+        <span class="status-tag v-neutral">${escapeHTML(b.bet_type || "")}</span>
+        <span class="status-tag v-neutral">${escapeHTML(b.sport || "")}</span>
+      </div>
+      <div class="grid grid-cols-2 gap-2 mt-3 text-xs">
+        <div><div class="text-[11px] uppercase tracking-wider text-ink-faint font-bold">Odds</div><div class="mono text-ink">${escapeHTML(b.odds || "")}</div></div>
+        <div><div class="text-[11px] uppercase tracking-wider text-ink-faint font-bold">Stake</div><div class="mono text-ink">$${Number(b.stake || 0).toFixed(2)}</div></div>
+        <div><div class="text-[11px] uppercase tracking-wider text-ink-faint font-bold">Profit</div><div class="mono ${_pnlCls(b.profit)}">${b.profit == null ? "—" : _fmtUsd(b.profit)}</div></div>
+        <div><div class="text-[11px] uppercase tracking-wider text-ink-faint font-bold">Start</div><div class="mono text-ink">${escapeHTML(b.start_et || "")}</div></div>
+      </div>
+      ${b.notes ? `<p class="text-xs text-ink-dim mt-2">${escapeHTML(b.notes)}</p>` : ""}
+    </article>`).join("")}</div>`;
+
+  rowsEl.innerHTML = desktop + mobile;
+}
+
+async function refreshBetting() {
+  const rowsEl = document.getElementById("betting-rows");
+  try {
+    const params = new URLSearchParams({ book: _bettingState.book, status: _bettingState.status });
+    const r = await fetch(`/bets?${params}`);
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
+    renderBetting(await r.json());
+  } catch (e) {
+    if (rowsEl) rowsEl.innerHTML = `<span class="text-down">Couldn't load bets: ${escapeHTML(e.message)}</span>`;
+  }
+}
+
+document.querySelectorAll("[data-bet-book]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    _bettingState.book = btn.dataset.betBook;
+    document.querySelectorAll("[data-bet-book]").forEach(b => {
+      const on = b === btn;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    refreshBetting();
+  });
+});
+document.querySelectorAll("[data-bet-status]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    _bettingState.status = btn.dataset.betStatus;
+    document.querySelectorAll("[data-bet-status]").forEach(b => {
+      const on = b === btn;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    refreshBetting();
+  });
+});
+document.getElementById("betting-refresh-btn")?.addEventListener("click", () => refreshBetting());
 
 // ===================== Init =====================
 document.getElementById("ticker").value = "AAPL";
