@@ -13,6 +13,8 @@ __pycache__/
 # Local app data (per-user search history)
 history.json
 purgatory_state.json
+bets.json
+bets.csv
 *.tmp
 
 # OS

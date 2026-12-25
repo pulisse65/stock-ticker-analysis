@@ -36,6 +36,7 @@ from orb_ntz_strategy import (
     ORBEngine as OrbEngine,
     find_pivot_levels as orb_find_pivot_levels,
 )
+import betting
 
 log = logging.getLogger("uvicorn.error")
 
@@ -99,6 +100,8 @@ if _SUPABASE_URL and _SUPABASE_KEY:
         _supabase_client = None
 else:
     log.info("Search history: using local JSON file (no SUPABASE_URL/SUPABASE_KEY set).")
+
+betting.bind(lambda: _supabase_client)
 
 
 def _now_iso() -> str:
@@ -11015,3 +11018,105 @@ def purgatory_pead_run(request: Request, dry_run: int = 1, what: str = "entries"
     if what == "exits":
         return _pead_run_exits(dry_run=bool(dry_run))
     return _pead_run_entries(dry_run=bool(dry_run), force=bool(force))
+
+
+# ===================== BETTING BOOK =====================
+# Paul's sports bets, written by Degen (the betting assistant) and read by
+# the Betting tab. Isolated from Alpaca trading, loss limits, and halt logic.
+BETTING_API_TOKEN = os.environ.get("BETTING_API_TOKEN", "").strip()
+
+
+def _betting_tokens_match(supplied: str, expected: str) -> bool:
+    """Constant-time compare that still returns False on a length mismatch."""
+    if not supplied or not expected:
+        return False
+    if len(supplied) != len(expected):
+        hmac.compare_digest(expected, expected)
+        return False
+    return hmac.compare_digest(supplied, expected)
+
+
+def _require_betting_token(request: Request) -> None:
+    """Fail closed: 503 if the env var is unset, 401 if the token is missing/wrong."""
+    if not BETTING_API_TOKEN:
+        raise HTTPException(503, "Betting writes disabled: set BETTING_API_TOKEN.")
+    supplied = ""
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        supplied = auth[7:].strip()
+    if not supplied:
+        supplied = request.headers.get("x-betting-token", "").strip()
+    if not _betting_tokens_match(supplied, BETTING_API_TOKEN):
+        raise HTTPException(401, "Bad or missing betting API token.")
+
+
+@app.get("/bets")
+def get_bets(book: str = "all", status: str = "all"):
+    """Betting tab read: rows plus summary metrics.
+
+    book=all|placed|paper (real ProphetX vs paper picks).
+    status=all|pending|graded. Summary follows `book` only so the record
+    still shows pending count when the table is filtered to graded rows.
+    """
+    try:
+        return betting.book_payload(book=book, status=status)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/bets")
+async def post_bets(request: Request):
+    """Upsert one bet or a batch. Auth: Authorization: Bearer $BETTING_API_TOKEN
+    (or X-Betting-Token). Existing ids accept partial updates so Degen can
+    grade a row with just result / profit / graded_on / notes."""
+    _require_betting_token(request)
+    try:
+        body = await request.json()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, "JSON body required") from exc
+    try:
+        items = betting.parse_upsert_body(body)
+        prepared, rejected = betting.prepare_upserts(items, betting.existing_id_set())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    saved: list[dict] = []
+    if prepared:
+        try:
+            saved = betting.upsert_bets(prepared)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Betting upsert failed: %s", exc)
+            raise HTTPException(503, "Betting store unavailable.") from exc
+    return {
+        "accepted": len(saved),
+        "rejected": rejected,
+        "bets": [betting.public_row(r) for r in saved],
+    }
+
+
+@app.patch("/bets/{bet_id}")
+async def patch_bet(bet_id: int, request: Request):
+    """Partial update of one existing bet. Same auth as POST /bets."""
+    _require_betting_token(request)
+    try:
+        body = await request.json()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, "JSON body required") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(400, "JSON object required")
+    existing = betting.existing_id_set()
+    if bet_id not in existing:
+        raise HTTPException(404, f"Bet {bet_id} not found")
+    body = dict(body)
+    body["id"] = bet_id
+    try:
+        prepared, rejected = betting.prepare_upserts([body], existing)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if rejected:
+        raise HTTPException(400, rejected[0]["reason"])
+    try:
+        saved = betting.upsert_bets(prepared)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Betting patch failed: %s", exc)
+        raise HTTPException(503, "Betting store unavailable.") from exc
+    return {"accepted": 1, "bet": betting.public_row(saved[0])}
