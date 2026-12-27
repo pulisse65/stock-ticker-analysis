@@ -481,3 +481,46 @@ close, paper stock; read at 50 closed trades or 2027-05-08).
 cloud regime + 12-week momentum, top 5 equal weight, paper stock, read after
 13 weeks ≈ 2027-01-25). Backtest basis in
 `analysis/research/ichimoku_bb/swing_momentum.py`.
+
+---
+
+# Supabase egress harness (`analysis/egress/`)
+
+Why it exists: on 2026-12-27 the Supabase org (free plan, ~5 GB egress a month, shared with other
+projects) went over quota and this app was the source. The scan loop was re-reading order rows with
+their full `raw` several times a minute. The fix is in `main.py` (search "Supabase egress discipline");
+this folder is how the before/after was measured and how to re-measure after any change to a
+Supabase read in the scan loop or a polled endpoint.
+
+- `fake_supabase.py` — in-memory PostgREST stand-in. Applies the filters, projections (`alias:col->key`),
+  paging and `returning=minimal`, and records the JSON bytes each request would have returned, by
+  table and calling function. No network, no credentials.
+- `synth.py` — synthetic tables sized like production (≈5,000 order rows at ≈4 KB, ≈8,900 signals).
+- `measure_egress.py` — replays one market day (450 one-minute scan passes with signals, fills,
+  stops, limit entries, swing/PEAD hooks) plus dashboard page loads and polling, and prints the
+  ranked per-call-site table.
+
+```bash
+.venv/bin/pip install time-machine        # dev-only, not in requirements.txt
+.venv/bin/python analysis/egress/measure_egress.py                      # day + dashboard, ranked table
+.venv/bin/python analysis/egress/measure_egress.py --entry market       # ENTRY_ORDER_TYPE=market instead of limit_mid
+.venv/bin/python analysis/egress/measure_egress.py --root /path/to/other/checkout --json out.json
+```
+
+Proving a read change did not change behavior: run the same day on two checkouts with `--dump` and
+compare the files — tables, every broker call in order, and the dashboard responses must be
+byte-identical (set `DASH_SLOW_CACHE_TTL_S=0 LEADERBOARD_CACHE_TTL_S=0` on the new side so the
+deliberately longer stats/leaderboard TTLs do not show up as a difference):
+
+```bash
+git archive main | tar -x -C /tmp/base
+.venv/bin/python analysis/egress/measure_egress.py --root /tmp/base --scenario day --dump /tmp/base.json
+DASH_SLOW_CACHE_TTL_S=0 LEADERBOARD_CACHE_TTL_S=0 .venv/bin/python analysis/egress/measure_egress.py --scenario day --dump /tmp/new.json
+cmp /tmp/base.json /tmp/new.json
+```
+
+The live process counts the real thing: `GET /healthz?sb=1` returns requests, bytes as received on
+the wire and decoded bytes since the process started, by table and calling function. The harness
+numbers are uncompressed JSON; the meter shows whether the gateway compresses.
+
+Unit tests for each narrowed read (same rows as the old read, same failure behavior): `test_egress.py`.
