@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import re
+import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -102,6 +103,93 @@ else:
     log.info("Search history: using local JSON file (no SUPABASE_URL/SUPABASE_KEY set).")
 
 betting.bind(lambda: _supabase_client)
+
+
+# --- Supabase egress meter ---------------------------------------------------
+# Counts every REST response this process receives from Supabase: requests,
+# bytes as they came over the wire (what the egress quota is charged on —
+# compressed if the gateway compressed them) and decoded body bytes, grouped
+# by table, HTTP method and the function that asked. Passive: an httpx
+# response hook that reads the body the client was about to read anyway. It
+# never raises and never touches the request. GET /healthz?sb=1 shows it.
+_SB_METER: dict[tuple[str, str, str], list[int]] = {}      # (table, method, caller) -> [requests, wire, body]
+_SB_METER_ENC: "collections.Counter[str]" = collections.Counter()
+_SB_METER_SINCE = time.time()
+_SB_METER_ON = False
+# Frames that are plumbing, not the function that wanted the rows.
+_SB_PLUMBING = frozenset({"_sb_response_hook", "_page_all", "<lambda>", "_run", "_recent", "_read", "_bounded",
+                          "_order_rows_by_id", "_slim_order_rows", "_sb_write", "<listcomp>", "<genexpr>",
+                          "_cached_by_rev", "_cached_json"})
+
+
+def _sb_caller() -> str:
+    """Name of the nearest function in this app (main.py / betting.py)
+    below the HTTP client on the stack, skipping read helpers."""
+    try:
+        f = sys._getframe(2)
+        for _ in range(60):
+            if f is None:
+                break
+            code = f.f_code
+            if code.co_filename.endswith(("main.py", "betting.py")) and code.co_name not in _SB_PLUMBING:
+                return code.co_name
+            f = f.f_back
+    except Exception:  # noqa: BLE001
+        pass
+    return "?"
+
+
+def _sb_response_hook(response) -> None:
+    try:
+        response.read()
+        req = response.request
+        table = req.url.path.rstrip("/").rsplit("/", 1)[-1]
+        body = len(response.content)
+        wire = int(getattr(response, "num_bytes_downloaded", 0) or 0) or body
+        wire += sum(len(k) + len(v) + 4 for k, v in response.headers.raw) + 17      # status line + headers
+        slot = _SB_METER.setdefault((table, req.method, _sb_caller()), [0, 0, 0])
+        slot[0] += 1; slot[1] += wire; slot[2] += body
+        _SB_METER_ENC[response.headers.get("content-encoding") or "identity"] += 1
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _install_sb_meter(client: Any) -> bool:
+    """Attach the meter to the client's REST session. Any surprise in the
+    client's internals just leaves the meter off."""
+    global _SB_METER_ON
+    try:
+        hooks = client.postgrest.session.event_hooks
+        if _sb_response_hook not in hooks["response"]:
+            hooks["response"] = [*hooks["response"], _sb_response_hook]
+            client.postgrest.session.event_hooks = hooks
+        _SB_METER_ON = True
+    except Exception as exc:  # noqa: BLE001
+        log.info("Supabase egress meter not installed: %s", exc)
+        _SB_METER_ON = False
+    return _SB_METER_ON
+
+
+def _sb_meter_report(top: int = 30) -> dict[str, Any]:
+    rows = sorted(_SB_METER.items(), key=lambda kv: -kv[1][1])
+    elapsed = max(1.0, time.time() - _SB_METER_SINCE)
+    wire = sum(v[1] for _, v in rows)
+    return {
+        "installed": _SB_METER_ON,
+        "since": datetime.fromtimestamp(_SB_METER_SINCE, timezone.utc).isoformat(),
+        "hours": round(elapsed / 3600.0, 2),
+        "requests": sum(v[0] for _, v in rows),
+        "wire_bytes": wire,                      # as received (compressed if the gateway compresses)
+        "body_bytes": sum(v[2] for _, v in rows),  # after decoding
+        "wire_mb_per_hour": round(wire / 1e6 / (elapsed / 3600.0), 3),
+        "content_encoding": dict(_SB_METER_ENC),
+        "top": [{"table": k[0], "method": k[1], "caller": k[2],
+                 "requests": v[0], "wire_bytes": v[1], "body_bytes": v[2]} for k, v in rows[:top]],
+    }
+
+
+if _supabase_client is not None:
+    _install_sb_meter(_supabase_client)
 
 
 def _now_iso() -> str:
@@ -1038,6 +1126,8 @@ def _mem_report() -> dict:
         "live_objects": len(objs),
         "threads": threading.active_count(),
         "study_rows_cache": _study_rows_cache_stats(),
+        "orders_mirror": {"rows": len(_orders_mirror["old"]), "split": _orders_mirror["split"],
+                          "age_s": int(time.time() - _orders_mirror["loaded_at"]) if _orders_mirror["split"] else None},
         "gc_counts": gc.get_count(),
         "top_types": top,
         "last_trim_at": int(_last_trim_at) or None,
@@ -1060,6 +1150,53 @@ def _cached_json(key: tuple, compute, ttl: int | None = None):
     val = compute()
     _cache_set(key, val, ttl)
     return val
+
+# --- Dashboard payloads that only change when this process writes ----------
+# The browser polls every 60 s while a tab is visible. With the 60 s TTL
+# above, each poll re-read its tables from Supabase whether or not anything
+# had happened — an open tab cost 2-3 MB a minute. Every write to the
+# orders / signals / summaries tables goes through this process, so those
+# payloads are now kept until the table they were built from is written
+# (_rows_changed bumps its revision) or DASH_REV_CACHE_TTL_S passes,
+# whichever comes first. The TTL covers what a revision cannot see: the
+# date rolling over, and edits made directly in the Supabase table editor.
+# Slow aggregates (30-day stats, the all-time leaderboard) just get a
+# longer TTL. DASH_CACHE_TTL_S=0 still switches all of it off.
+_DASH_REV_TTL_S = int(os.environ.get("DASH_REV_CACHE_TTL_S", "300"))
+_DASH_SLOW_TTL_S = int(os.environ.get("DASH_SLOW_CACHE_TTL_S", "900"))
+_LEADERBOARD_CACHE_TTL_S = int(os.environ.get("LEADERBOARD_CACHE_TTL_S", "1800"))
+_TABLE_REV: dict[str, int] = {"orders": 0, "signals": 0, "summaries": 0}
+
+
+def _rows_changed(table: str) -> None:
+    """Call after a successful write that a dashboard payload can show."""
+    _TABLE_REV[table] = _TABLE_REV.get(table, 0) + 1
+
+
+def _dash_ttl(seconds: int) -> int:
+    """`seconds`, but never below the base TTL, and 0 when dashboard
+    caching is switched off (DASH_CACHE_TTL_S<=0)."""
+    return 0 if _DASH_CACHE_TTL_S <= 0 else max(_DASH_CACHE_TTL_S, int(seconds))
+
+
+def _cached_by_rev(key: tuple, tables: tuple[str, ...], compute, ttl: int | None = None, keep=None):
+    """Like _cached_json, but the entry is also dropped as soon as one of
+    `tables` has been written by this process. The revision is taken
+    BEFORE computing, so a write that lands mid-compute invalidates the
+    entry on the next call. `keep(value)` False (an empty or failed read)
+    is returned but not cached. Exceptions propagate, never cached."""
+    ttl = _dash_ttl(_DASH_REV_TTL_S) if ttl is None else ttl
+    if ttl <= 0:
+        return compute()
+    stamp = tuple(_TABLE_REV.get(t, 0) for t in tables)
+    hit = _cache_get(key)
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    val = compute()
+    if keep is None or keep(val):
+        _cache_set(key, (stamp, val), ttl)
+    return val
+
 
 def _sweep_widget_cache() -> int:
     """Drop expired widget-cache entries. Without this, a ticker browsed
@@ -3237,7 +3374,8 @@ def _persist_order_row(row: dict[str, Any]) -> None:
     if _supabase_client is None:
         return
     try:
-        _supabase_client.table(_PURGATORY_ORDERS_TABLE).insert(row).execute()
+        _sb_write(_PURGATORY_ORDERS_TABLE, "insert", row).execute()
+        _rows_changed("orders")
     except Exception as exc:  # noqa: BLE001
         log.warning("Order row persist failed: %s", exc)
 
@@ -3539,7 +3677,8 @@ def _sweep_unfilled_limit_entries() -> int:
         else:
             update["alpaca_status"] = "canceled"
         try:
-            _supabase_client.table(_PURGATORY_ORDERS_TABLE).update(update).eq("id", full["id"]).execute()
+            _sb_write(_PURGATORY_ORDERS_TABLE, "update", update).eq("id", full["id"]).execute()
+            _rows_changed("orders")
         except Exception as exc:  # noqa: BLE001
             log.warning("Unfilled-limit update failed for %s: %s", full.get("id"), exc)
             continue
@@ -3799,6 +3938,7 @@ def _safe_float(v: Any) -> float | None:
 
 
 _SWEEP_LOOKBACK_DAYS = 3     # an entry older than this with no exit is dead, not open
+_OPEN_ENTRY_KEY_COLS = "id,strategy,signal_ticker,signal_direction,signal_bar_time,paper,alpaca_status"
 
 
 def _fetch_open_entries_for_sweep(min_age_minutes: int) -> list[dict]:
@@ -3817,9 +3957,13 @@ def _fetch_open_entries_for_sweep(min_age_minutes: int) -> list[dict]:
     cutoff = (now - timedelta(minutes=min_age_minutes)).isoformat()
     since = (now - timedelta(days=_SWEEP_LOOKBACK_DAYS)).isoformat()
     try:
+        # Slim first: only the columns that decide "open". Until 2026-12-27
+        # this was select("*") — every entry of the last three days with
+        # its whole `raw`, twice a scan pass, half of the app's egress —
+        # although all but the handful still open were thrown away below.
         entries = _page_all(lambda: (
             _supabase_client.table(_PURGATORY_ORDERS_TABLE)
-            .select("*")
+            .select(_OPEN_ENTRY_KEY_COLS)
             .eq("role", "entry")
             .gte("submitted_at", since)
             .lt("submitted_at", cutoff)
@@ -3841,12 +3985,35 @@ def _fetch_open_entries_for_sweep(min_age_minutes: int) -> list[dict]:
              r["signal_bar_time"], bool(r.get("paper", True)))
             for r in exit_rows
         }
-        return [
-            e for e in entries
+        open_ids = [
+            e["id"] for e in entries
             if not _is_terminal_entry(e)       # cancelled limit entries never held a position
             and (e.get("strategy") or "purgatory", e["signal_ticker"], e["signal_direction"],
                  e["signal_bar_time"], bool(e.get("paper", True))) not in closed
         ]
+        if not open_ids:
+            return []
+        # Full rows (the sweeps read and rewrite `raw`) for the open ones
+        # only, in the same oldest-first order as before. The terminal
+        # check is repeated on the fresh row: a limit entry cancelled
+        # between the two reads must not come back as open.
+        try:
+            full = _order_rows_by_id(open_ids, "*")
+        except Exception as exc:  # noqa: BLE001
+            # Never worse than before: if the by-id read fails, do the old
+            # full read once and keep the same ids. (If that fails too, the
+            # handler below returns [] exactly as a failed read always has.)
+            log.warning("Open-entry row read by id failed (%s); using the full read this pass", exc)
+            want = set(open_ids)
+            full = [e for e in _page_all(lambda: (
+                _supabase_client.table(_PURGATORY_ORDERS_TABLE)
+                .select("*")
+                .eq("role", "entry")
+                .gte("submitted_at", since)
+                .lt("submitted_at", cutoff)
+                .order("submitted_at", desc=False)
+            )) if e.get("id") in want]
+        return [e for e in full if not _is_terminal_entry(e)]
     except Exception as exc:  # noqa: BLE001
         log.warning("Sweep query failed: %s", exc)
         return []
@@ -3912,6 +4079,8 @@ def purgatory_prune_synthetic_exits(request: Request, days: int = 7, dry_run: in
             except Exception as exc:  # noqa: BLE001
                 log.warning("Prune batch failed: %s", exc)
                 break
+        _orders_mirror_reset()             # deleted rows may sit in the kept (old) part
+        _rows_changed("orders")
     return {"days": days, "exit_rows_scanned": len(rows), "synthetic": len(doomed),
             "dry_run": bool(dry_run), "deleted": deleted, "ts": _now_iso()}
 
@@ -4150,7 +4319,7 @@ def _start_hold_study_tracking(entry: dict, fill: float | None) -> None:
         raw["hold_study"] = {"until": until.isoformat(), "started_at": _now_iso(),
                              "entry_fill": fill, "samples": [], "done": False}
         entry["raw"] = raw
-        _supabase_client.table(_PURGATORY_ORDERS_TABLE).update({"raw": raw}).eq("id", entry["id"]).execute()
+        _sb_write(_PURGATORY_ORDERS_TABLE, "update", {"raw": raw}).eq("id", entry["id"]).execute()
     except Exception as exc:  # noqa: BLE001
         log.debug("hold-study start failed for %s: %s", entry.get("id"), exc)
 
@@ -4245,7 +4414,7 @@ def _append_quote_sample(entry: dict, quote: dict) -> None:
             if dl is not None:
                 raw["hold_deadline"] = dl.isoformat()
         entry["raw"] = raw   # keep the in-memory copy current for later steps this pass
-        _supabase_client.table(_PURGATORY_ORDERS_TABLE).update({"raw": raw}).eq("id", entry["id"]).execute()
+        _sb_write(_PURGATORY_ORDERS_TABLE, "update", {"raw": raw}).eq("id", entry["id"]).execute()
     except Exception as exc:  # noqa: BLE001
         log.debug("quote_path append failed for %s: %s", entry.get("id"), exc)
 
@@ -4263,9 +4432,67 @@ def _start_shadow_tracking(entry: dict, fill: float, quote: dict | None) -> None
         raw["shadow"] = {"until": dl.isoformat(), "started_at": _now_iso(), "entry_fill": fill,
                          "stop_mid": (quote or {}).get("mid"), "samples": [], "done": False}
         entry["raw"] = raw
-        _supabase_client.table(_PURGATORY_ORDERS_TABLE).update({"raw": raw}).eq("id", entry["id"]).execute()
+        _sb_write(_PURGATORY_ORDERS_TABLE, "update", {"raw": raw}).eq("id", entry["id"]).execute()
     except Exception as exc:  # noqa: BLE001
         log.debug("shadow start failed for %s: %s", entry.get("id"), exc)
+
+
+_TRACKED_ENTRY_COLS = "id, option_symbol, qty, fill_price, raw"
+_TRACKED_FLAG_COLS = ("id, option_symbol, "
+                      "sh_done:raw->shadow->done, sh_until:raw->shadow->until, "
+                      "hs_done:raw->hold_study->done, hs_until:raw->hold_study->until")
+_tracked_flags_ok = True     # False once PostgREST rejects the nested-key select (legacy read from then on)
+
+
+def _may_be_tracked(flag_row: dict) -> bool:
+    """Pure. Could this entry still have an unfinished shadow / hold-study
+    block? Deliberately generous — the caller re-checks the full row with
+    the original rule. The only block this can miss is one with neither
+    `done` nor `until`, which the sampler never changes (no `until`, no
+    sample)."""
+    for done, until in ((flag_row.get("sh_done"), flag_row.get("sh_until")),
+                        (flag_row.get("hs_done"), flag_row.get("hs_until"))):
+        if (done is not None or until is not None) and not done:
+            return True
+    return False
+
+
+def _fetch_tracked_entries() -> list[dict]:
+    """Entries of the last two days that may still be shadow / hold-study
+    tracked, oldest first, with full `raw`. Two reads: the tracking flags
+    of every recent entry (a few bytes a row), then `raw` for the tracked
+    ones only — normally none to three rows. Until 2026-12-27 one read
+    pulled `raw` for every entry of the last two days on every scan pass.
+    Raises on a failed read (the caller skips the pass)."""
+    global _tracked_flags_ok
+    since = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+
+    def _recent(columns: str) -> list[dict]:
+        return _page_all(lambda: (
+            _supabase_client.table(_PURGATORY_ORDERS_TABLE)
+            .select(columns)
+            .eq("role", "entry")
+            .gte("submitted_at", since)
+            .order("submitted_at", desc=False)
+        ))
+
+    if _tracked_flags_ok:
+        try:
+            flags = _recent(_TRACKED_FLAG_COLS)
+        except Exception as exc:  # noqa: BLE001
+            if not _looks_like_schema_rejection(exc):
+                raise                      # transient: skip this pass, keep the slim path
+            _tracked_flags_ok = False
+            log.warning("Tracking-flag select rejected (%s); sampler falls back to the full read for this process", exc)
+        else:
+            ids = [r["id"] for r in flags if r.get("option_symbol") and _may_be_tracked(r)]
+            if not ids:
+                return []
+            try:
+                return _order_rows_by_id(ids, _TRACKED_ENTRY_COLS)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Tracked-entry row read by id failed (%s); using the full read this pass", exc)
+    return _recent(_TRACKED_ENTRY_COLS)
 
 
 def _sample_shadow_paths() -> int:
@@ -4274,15 +4501,8 @@ def _sample_shadow_paths() -> int:
     touched. Never raises."""
     if _supabase_client is None or not _alpaca_enabled():
         return 0
-    since = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
     try:
-        rows = _page_all(lambda: (
-            _supabase_client.table(_PURGATORY_ORDERS_TABLE)
-            .select("id, option_symbol, qty, fill_price, raw")
-            .eq("role", "entry")
-            .gte("submitted_at", since)
-            .order("submitted_at", desc=False)
-        ))
+        rows = _fetch_tracked_entries()
     except Exception as exc:  # noqa: BLE001
         log.warning("Shadow query failed: %s", exc)
         return 0
@@ -4330,7 +4550,7 @@ def _sample_shadow_paths() -> int:
                     hs["done"] = True
                 new_raw["hold_study"] = hs
         try:
-            _supabase_client.table(_PURGATORY_ORDERS_TABLE).update({"raw": new_raw}).eq("id", e["id"]).execute()
+            _sb_write(_PURGATORY_ORDERS_TABLE, "update", {"raw": new_raw}).eq("id", e["id"]).execute()
             n += 1
         except Exception as exc:  # noqa: BLE001
             log.debug("shadow update failed for %s: %s", e.get("id"), exc)
@@ -4815,7 +5035,7 @@ def _save_entry_raw(entry: dict, raw: dict) -> None:
     if _supabase_client is None or not entry.get("id"):
         return
     try:
-        _supabase_client.table(_PURGATORY_ORDERS_TABLE).update({"raw": raw}).eq("id", entry["id"]).execute()
+        _sb_write(_PURGATORY_ORDERS_TABLE, "update", {"raw": raw}).eq("id", entry["id"]).execute()
     except Exception as exc:  # noqa: BLE001
         log.warning("entry raw update failed for %s: %s", entry.get("id"), exc)
 
@@ -5027,7 +5247,7 @@ def _reconcile_open_order_fills(hours_back: int = 6) -> int:
     try:
         res = (
             _supabase_client.table(_PURGATORY_ORDERS_TABLE)
-            .select("id,alpaca_order_id,alpaca_status,qty,raw,paper")
+            .select("id,alpaca_order_id,alpaca_status,qty,paper")     # `raw` is read per row, only when merging
             .gte("submitted_at", cutoff)
             .execute()
         )
@@ -5037,6 +5257,7 @@ def _reconcile_open_order_fills(hours_back: int = 6) -> int:
         return 0
 
     updates = 0
+    fallback_raw: dict[Any, Any] | None = None     # id -> raw from the old-style list read; built only if a row read fails
     for row in rows:
         if (row.get("alpaca_status") or "").lower() == "filled" or _is_terminal_entry(row):
             continue
@@ -5051,9 +5272,33 @@ def _reconcile_open_order_fills(hours_back: int = 6) -> int:
         notional = (fill_price * qty * 100) if fill_price is not None else None
         # Merge, don't replace: raw carries our own annotations (exit_reason,
         # stop_basis, quote_at_submit) that the remote order JSON would clobber.
-        prior_raw = row.get("raw") if isinstance(row.get("raw"), dict) else {}
+        # The row's raw is read here, for this row only (the list read above
+        # no longer carries it). If that read fails the row is left for the
+        # next pass — writing without the prior raw would wipe the annotations.
         try:
-            _supabase_client.table(_PURGATORY_ORDERS_TABLE).update({
+            got = (_supabase_client.table(_PURGATORY_ORDERS_TABLE)
+                   .select("raw").eq("id", row["id"]).limit(1).execute().data or [])
+        except Exception as exc:  # noqa: BLE001
+            # Never worse than before: fall back to the old list read (raw
+            # for every recent row, one request) and take this row's raw
+            # from it. If that fails too, the row waits for the next pass.
+            log.warning("Reconcile raw read failed for %s: %s", order_id, exc)
+            if fallback_raw is None:
+                try:
+                    fb = (_supabase_client.table(_PURGATORY_ORDERS_TABLE)
+                          .select("id,raw").gte("submitted_at", cutoff).execute().data or [])
+                    fallback_raw = {r.get("id"): r.get("raw") for r in fb}
+                except Exception as exc2:  # noqa: BLE001
+                    log.warning("Reconcile fallback read failed: %s", exc2)
+                    fallback_raw = {}
+            if row["id"] not in fallback_raw:
+                continue
+            got = [{"raw": fallback_raw[row["id"]]}]
+        if not got:
+            continue                       # row deleted since the list read
+        prior_raw = got[0].get("raw") if isinstance(got[0].get("raw"), dict) else {}
+        try:
+            _sb_write(_PURGATORY_ORDERS_TABLE, "update", {
                 "alpaca_status": remote.get("status"),
                 "fill_price":    fill_price,
                 "notional":      notional,
@@ -5061,9 +5306,56 @@ def _reconcile_open_order_fills(hours_back: int = 6) -> int:
                 "raw":           {**prior_raw, **remote},
             }).eq("id", row["id"]).execute()
             updates += 1
+            _rows_changed("orders")
         except Exception as exc:  # noqa: BLE001
             log.warning("Reconcile update failed for %s: %s", order_id, exc)
     return updates
+
+
+# ---------------------------------------------------------------------------
+# Supabase egress discipline (2026-12-27)
+#
+# The free plan allows ~5 GB of egress a month across the whole org, and
+# this app spent all of it: the one-minute scan loop read every recent
+# entry with its full `raw` (quote path + shadow + hold-study samples,
+# several KB a row) three or four times a pass, and re-read the whole
+# orders table after every fill. Rules for anything that touches Supabase
+# from the scan loop or a polled endpoint:
+#   * read the columns the caller uses; `raw` only for the rows acted on
+#     (slim read first, full row by id second);
+#   * a write whose response is not read goes through _sb_write
+#     (Prefer: return=minimal), so the row is not echoed back;
+#   * data only this process changes is cached and dropped on the write.
+# `python analysis/egress/measure_egress.py` replays a market day against a
+# byte-counting fake client and prints the per-call-site table; GET
+# /healthz?sb=1 shows the same counters for the live process.
+# ---------------------------------------------------------------------------
+_SB_ID_CHUNK = 50          # ids per `in.(...)` filter — keeps the URL well under gateway limits
+
+
+def _sb_write(table: str, op: str, payload, **kwargs):
+    """Builder for an insert/update/upsert whose response body nobody reads:
+    asks PostgREST not to send the written row back. A client too old to
+    know `returning` raises TypeError while building the request (nothing
+    has been sent yet), and the plain call is used instead."""
+    tbl = _supabase_client.table(table)
+    try:
+        return getattr(tbl, op)(payload, returning="minimal", **kwargs)
+    except TypeError:
+        return getattr(tbl, op)(payload, **kwargs)
+
+
+def _order_rows_by_id(ids: list, columns: str) -> list[dict]:
+    """`columns` of the order rows with these ids, in the order of `ids`
+    (ids that no longer exist are dropped). Raises on a failed read."""
+    found: dict[Any, dict] = {}
+    for k in range(0, len(ids), _SB_ID_CHUNK):
+        chunk = ids[k:k + _SB_ID_CHUNK]
+        res = (_supabase_client.table(_PURGATORY_ORDERS_TABLE)
+               .select(columns).in_("id", chunk).execute())
+        for r in (res.data or []):
+            found[r.get("id")] = r
+    return [found[i] for i in ids if i in found]
 
 
 _ORDERS_PAGE_SIZE = 1000   # PostgREST/Supabase caps any single select at 1000 rows
@@ -5126,13 +5418,74 @@ def _looks_like_schema_rejection(exc: BaseException) -> bool:
                                   "could not find", "invalid", "parse"))
 
 
+def _slim_order_rows(since: str | None, until: str | None) -> list[dict]:
+    """The slim select itself: rows with submitted_at in [since, until),
+    oldest first, paged. Raises on a failed read."""
+    def _bounded(q):
+        if since:
+            q = q.gte("submitted_at", since)
+        if until:
+            q = q.lt("submitted_at", until)
+        return q
+
+    rows = _page_all(lambda: _bounded(
+        _supabase_client.table(_PURGATORY_ORDERS_TABLE)
+        .select(_ORDER_ROW_COLUMNS)
+    ).order("submitted_at", desc=False))
+    return [_slim_order_row(r) for r in rows]
+
+
+# --- All-orders mirror -------------------------------------------------------
+# The unbounded read (every order row ever) feeds the all-time P&L view, the
+# leaderboard and the live circuit breaker, and the breaker re-runs it after
+# every pass in which an order changed. At ~4,300 rows that was ~3 MB a call,
+# dozens of calls a market day. Nothing in this process writes to an order
+# row once it is older than the sweep lookback (reconcile looks back 6 h,
+# the sweeps and the sampler at most _SWEEP_LOOKBACK_DAYS; new rows are
+# always stamped "now"), so the old part of the table is read once and kept,
+# and each call re-reads only the rows at or after a fixed split point.
+# Because both parts are cut at the same `submitted_at` and each comes back
+# oldest-first, old + fresh is exactly the row order of the single read.
+# The kept part is dropped and re-read every _ORDERS_MIRROR_MAX_AGE_S (and
+# on any admin delete), which also bounds how long a manual edit made in the
+# Supabase table editor to an old row can go unseen. ORDERS_MIRROR_MAX_AGE_S=0
+# turns the mirror off (every call reads the whole table again).
+_ORDERS_MIRROR_FRESH_DAYS = _SWEEP_LOOKBACK_DAYS + 1
+_ORDERS_MIRROR_MAX_AGE_S = int(os.environ.get("ORDERS_MIRROR_MAX_AGE_S", "43200"))
+_orders_mirror: dict[str, Any] = {"split": None, "loaded_at": 0.0, "old": []}
+_orders_mirror_lock = threading.Lock()
+
+
+def _orders_mirror_reset() -> None:
+    """Forget the kept rows; the next unbounded read loads the table again."""
+    with _orders_mirror_lock:
+        _orders_mirror.update({"split": None, "loaded_at": 0.0, "old": []})
+
+
+def _all_order_rows_mirrored() -> list[dict]:
+    """Every order row, oldest first — the same rows in the same order as
+    _slim_order_rows(None, None). Callers get their own row dicts."""
+    now = time.time()
+    with _orders_mirror_lock:
+        if (_orders_mirror["split"] is None
+                or now - _orders_mirror["loaded_at"] > _ORDERS_MIRROR_MAX_AGE_S
+                or now < _orders_mirror["loaded_at"]):
+            split = (datetime.now(timezone.utc) - timedelta(days=_ORDERS_MIRROR_FRESH_DAYS)).isoformat()
+            old = _slim_order_rows(None, split)       # raises -> state untouched, next call retries
+            _orders_mirror.update({"split": split, "loaded_at": now, "old": old})
+        split, old = _orders_mirror["split"], _orders_mirror["old"]
+    fresh = _slim_order_rows(split, None)
+    return [{**r, "raw": dict(r["raw"])} for r in old] + fresh
+
+
 def _fetch_all_order_rows(since: str | None = None, until: str | None = None) -> list[dict]:
     """Rows of the orders table, oldest first (paged), with `raw` reduced to
     the keys the matcher reads; `since`/`until` bound submitted_at
     ([since, until) ISO strings). Falls back to select('*') once if the slim
     select is rejected (schema drift), and stays there. Since 10/14 the
     per-day summary uses this too: with quote_path + shadow + hold_study
-    samples on every entry, a select('*') day query timed out."""
+    samples on every entry, a select('*') day query timed out. The
+    unbounded call is served by the all-orders mirror above."""
     global _slim_orders_ok
     if _supabase_client is None:
         return []
@@ -5146,15 +5499,14 @@ def _fetch_all_order_rows(since: str | None = None, until: str | None = None) ->
 
     if _slim_orders_ok:
         try:
-            rows = _page_all(lambda: _bounded(
-                _supabase_client.table(_PURGATORY_ORDERS_TABLE)
-                .select(_ORDER_ROW_COLUMNS)
-            ).order("submitted_at", desc=False))
-            return [_slim_order_row(r) for r in rows]
+            if since is None and until is None and _ORDERS_MIRROR_MAX_AGE_S > 0:
+                return _all_order_rows_mirrored()
+            return _slim_order_rows(since, until)
         except Exception as exc:  # noqa: BLE001
             if not _looks_like_schema_rejection(exc):
                 raise                      # transient (timeout, 5xx): don't poison the slim path
             _slim_orders_ok = False
+            _orders_mirror_reset()
             log.warning("Slim orders select rejected by schema (%s); falling back to select(*) for this process", exc)
     return _page_all(lambda: _bounded(
         _supabase_client.table(_PURGATORY_ORDERS_TABLE)
@@ -6129,6 +6481,44 @@ def _breaches_kill_gate(n: int, win_rate_pct: float, net_avg_f15: float | None) 
     return net_avg_f15 is not None and net_avg_f15 < STRATEGY_MUTE_MIN_NET_F15
 
 
+_kill_gate_plan_select_ok = True    # False once PostgREST rejects `plan:meta->plan` (legacy select from then on)
+
+
+def _kill_gate_rows() -> list[dict]:
+    """The kill gate's 30 days of scored signals. Same filters and the same
+    single (unpaged) request as always; only the projection changed on
+    2026-12-27: the gate reads nothing of `meta` but `meta.plan`, so that
+    one key is selected and handed on as meta={"plan": ...}. Raises on a
+    failed read."""
+    global _kill_gate_plan_select_ok
+    since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+
+    def _run(columns: str) -> list[dict]:
+        res = (
+            _supabase_client.table("purgatory_signals")
+            .select(columns)
+            .gte("bar_time", since)
+            .not_.is_("outcome", "null")
+            .eq("scored_from", "alerted_at")
+            .execute()
+        )
+        return list(res.data or [])
+
+    if _kill_gate_plan_select_ok:
+        try:
+            rows = _run("strategy, outcome, favorable_15m, plan:meta->plan")
+        except Exception as exc:  # noqa: BLE001
+            if not _looks_like_schema_rejection(exc):
+                raise
+            _kill_gate_plan_select_ok = False
+            log.warning("Kill-gate plan select rejected (%s); using the full meta select for this process", exc)
+        else:
+            for r in rows:
+                r["meta"] = {"plan": r.pop("plan", None)}
+            return rows
+    return _run("strategy, outcome, favorable_15m, meta")
+
+
 def _get_muted_strategies() -> dict[str, dict[str, Any]]:
     """Return {strategy: {n, win_rate_pct, net_avg_f15}} for every
     signals-only strategy currently benched by the kill gate. Cached for
@@ -6142,16 +6532,7 @@ def _get_muted_strategies() -> dict[str, dict[str, Any]]:
         _muted_strategies_cache = (now, {})
         return {}
     try:
-        since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
-        res = (
-            _supabase_client.table("purgatory_signals")
-            .select("strategy, outcome, favorable_15m, meta")
-            .gte("bar_time", since)
-            .not_.is_("outcome", "null")
-            .eq("scored_from", "alerted_at")
-            .execute()
-        )
-        rows = list(res.data or [])
+        rows = _kill_gate_rows()
     except Exception as exc:  # noqa: BLE001
         log.warning("Muted-strategies query failed: %s", exc)
         _muted_strategies_cache = (now, {})
@@ -6985,6 +7366,7 @@ def _persist_signal(signal: dict[str, Any]) -> str | None:
             "alerted_at":  signal.get("alerted_at"),
             "slack_sent":  signal.get("slack_sent", False),
         }, on_conflict="strategy,ticker,signal,bar_time").execute()
+        _rows_changed("signals")
         if res.data and isinstance(res.data, list) and res.data:
             return res.data[0].get("id")
     except Exception as exc:  # noqa: BLE001
@@ -7057,7 +7439,7 @@ def _backfill_outcomes_for_matured_signals() -> int:
         cutoff = (datetime.now(timezone.utc) - timedelta(minutes=35)).isoformat()
         res = (
             _supabase_client.table(_PURGATORY_SIGNALS_TABLE)
-            .select("*")
+            .select("id, ticker, signal, bar_time, alerted_at, entry_price")   # meta is read per row when scoring
             .is_("outcome", "null")
             .lt("bar_time", cutoff)
             .order("bar_time", desc=False)
@@ -7129,6 +7511,7 @@ def _backfill_outcomes_for_matured_signals() -> int:
         return None
 
     n_backfilled = 0
+    fallback_meta: dict[Any, Any] | None = None    # id -> meta from the old-style list read; built only if a row read fails
     for s in pending:
         try:
             signal_price = float(s["entry_price"])
@@ -7169,9 +7552,32 @@ def _backfill_outcomes_for_matured_signals() -> int:
         raw_slip = (exec_price - signal_price) / signal_price * 100.0
         slippage_pct = raw_slip if side == "call" else -raw_slip
 
-        meta = s.get("meta") if isinstance(s.get("meta"), dict) else {}
+        # meta is merged, so read this row's current meta now (the list
+        # read above no longer carries it). No meta, no write: the row
+        # stays unscored and the next pass retries.
         try:
-            _supabase_client.table(_PURGATORY_SIGNALS_TABLE).update({
+            got = (_supabase_client.table(_PURGATORY_SIGNALS_TABLE)
+                   .select("meta").eq("id", s["id"]).limit(1).execute().data or [])
+        except Exception as exc:  # noqa: BLE001
+            # Never worse than before: one old-style list read with meta.
+            log.warning("Outcome meta read failed for signal %s: %s", s.get("id"), exc)
+            if fallback_meta is None:
+                try:
+                    fb = (_supabase_client.table(_PURGATORY_SIGNALS_TABLE)
+                          .select("id, meta").is_("outcome", "null").lt("bar_time", cutoff)
+                          .order("bar_time", desc=False).limit(50).execute().data or [])
+                    fallback_meta = {r.get("id"): r.get("meta") for r in fb}
+                except Exception as exc2:  # noqa: BLE001
+                    log.warning("Outcome meta fallback read failed: %s", exc2)
+                    fallback_meta = {}
+            if s["id"] not in fallback_meta:
+                continue
+            got = [{"meta": fallback_meta[s["id"]]}]
+        if not got:
+            continue
+        meta = got[0].get("meta") if isinstance(got[0].get("meta"), dict) else {}
+        try:
+            _sb_write(_PURGATORY_SIGNALS_TABLE, "update", {
                 **favorables,
                 "outcome":            outcome,
                 "scored_from":        scored_from,
@@ -7182,6 +7588,7 @@ def _backfill_outcomes_for_matured_signals() -> int:
                                        "fee_cost_pct": SIGNAL_FEE_COST_PCT},
             }).eq("id", s["id"]).execute()
             n_backfilled += 1
+            _rows_changed("signals")
         except Exception as exc:  # noqa: BLE001
             log.warning("Outcome update failed for signal %s: %s", s.get("id"), exc)
 
@@ -7224,13 +7631,14 @@ def _relabel_stored_outcomes(limit: int = 40) -> int:
             continue
         meta = s.get("meta") if isinstance(s.get("meta"), dict) else {}
         try:
-            _supabase_client.table(_PURGATORY_SIGNALS_TABLE).update({
+            _sb_write(_PURGATORY_SIGNALS_TABLE, "update", {
                 "outcome": outcome,
                 "meta": {**meta, "outcome_rule": _OUTCOME_RULE,
                          "fee_cost_pct": SIGNAL_FEE_COST_PCT,
                          "relabeled_from": s.get("outcome")},
             }).eq("id", s["id"]).execute()
             n += 1
+            _rows_changed("signals")
         except Exception as exc:  # noqa: BLE001
             log.warning("Outcome relabel failed for %s: %s", s.get("id"), exc)
     return n
@@ -7366,10 +7774,11 @@ def _backfill_plan_outcomes() -> int:
             continue                       # unresolved, session still open
         plan["entry_exec"] = round(entry, 4)
         try:
-            _supabase_client.table(_PURGATORY_SIGNALS_TABLE).update(
-                {"meta": {**meta, "plan": plan}}
-            ).eq("id", s["id"]).execute()
+            _sb_write(_PURGATORY_SIGNALS_TABLE, "update",
+                      {"meta": {**meta, "plan": plan}}
+                      ).eq("id", s["id"]).execute()
             n_scored += 1
+            _rows_changed("signals")
         except Exception as exc:  # noqa: BLE001
             log.warning("Plan-outcome update failed for signal %s: %s", s.get("id"), exc)
     return n_scored
@@ -8526,7 +8935,14 @@ def purgatory_signals_get(limit: int = 50, strategy: str | None = None, offset: 
     (Supabase path only) for retro analysis."""
     limit = max(1, min(int(limit), 1000))
     offset = max(0, int(offset))
-    persisted = _fetch_persisted_signals(limit=limit, strategy=strategy, offset=offset)
+    if offset == 0 and limit <= 200:
+        # The log the Alerts tab polls: kept until a signal is written or
+        # scored (an empty/failed read is never kept). Deep history pages
+        # (retro tooling) are read straight through.
+        persisted = _cached_by_rev(("dash", "signals", limit, strategy), ("signals",),
+                                   lambda: _fetch_persisted_signals(limit=limit, strategy=strategy), keep=bool)
+    else:
+        persisted = _fetch_persisted_signals(limit=limit, strategy=strategy, offset=offset)
     if persisted:
         # Normalize keys to match the frontend's expectations
         normalized = []
@@ -8565,7 +8981,8 @@ def purgatory_signals_get(limit: int = 50, strategy: str | None = None, offset: 
 
 @app.get("/purgatory/stats")
 def purgatory_stats(days: int = 30, strategy: str | None = None):
-    return _cached_json(("dash", "stats", int(days), strategy), lambda: _stats_payload(days, strategy))
+    return _cached_json(("dash", "stats", int(days), strategy), lambda: _stats_payload(days, strategy),
+                        ttl=_dash_ttl(_DASH_SLOW_TTL_S))
 
 
 def _stats_payload(days: int = 30, strategy: str | None = None):
@@ -8783,7 +9200,8 @@ def _build_leaderboard(signal_rows: list[dict], trades: list[dict], days: int,
 
 @app.get("/purgatory/leaderboard")
 def purgatory_leaderboard(days: int = 30, min_n: int = 5):
-    return _cached_json(("dash", "leaderboard", int(days), int(min_n)), lambda: _leaderboard_payload(days, min_n))
+    return _cached_json(("dash", "leaderboard", int(days), int(min_n)), lambda: _leaderboard_payload(days, min_n),
+                        ttl=_dash_ttl(_LEADERBOARD_CACHE_TTL_S))
 
 
 def _leaderboard_payload(days: int = 30, min_n: int = 5):
@@ -8842,7 +9260,11 @@ def purgatory_orders_get(date: str | None = None, account: str | None = None):
         n_updated = _reconcile_open_order_fills()
     except Exception as exc:  # noqa: BLE001
         log.warning("Reconcile before /purgatory/orders failed: %s", exc)
-    pnl = _compute_daily_realized_pnl(date, account=account)
+    # Kept until an order row or a signal is written (the reconcile just
+    # above bumps the revision when it records a fill). Empty/failed reads
+    # are not kept.
+    pnl = _cached_by_rev(("dash", "orders-day", date, account), ("orders", "signals"),
+                         lambda: _compute_daily_realized_pnl(date, account=account), keep=bool)
     if not pnl:
         return {
             "date":            date,
@@ -8857,7 +9279,7 @@ def purgatory_orders_get(date: str | None = None, account: str | None = None):
 
 @app.get("/purgatory/pnl")
 def purgatory_pnl(account: str | None = None):
-    return _cached_json(("dash", "pnl", account), lambda: _pnl_payload(account))
+    return _cached_by_rev(("dash", "pnl", account), ("orders",), lambda: _pnl_payload(account))
 
 
 def _pnl_payload(account: str | None = None):
@@ -8921,6 +9343,27 @@ def _pnl_payload(account: str | None = None):
     }
 
 
+def _strategy_counts_30d() -> dict[str, dict[str, int]]:
+    """{strategy: {n, wins}} over the last 30 days of scored signals.
+    Raises on a failed read (so a failure is never cached)."""
+    counts: dict[str, dict[str, int]] = {}
+    since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+    rows = _page_all(lambda: (
+        _supabase_client.table(_PURGATORY_SIGNALS_TABLE)
+        .select("strategy, outcome")
+        .gte("bar_time", since)
+        .not_.is_("outcome", "null")
+        .order("bar_time", desc=False)
+    ))
+    for r in rows:
+        k = r.get("strategy") or "purgatory"
+        c = counts.setdefault(k, {"n": 0, "wins": 0})
+        c["n"] += 1
+        if r.get("outcome") == "win":
+            c["wins"] += 1
+    return counts
+
+
 def _strategy_status_block() -> list[dict[str, Any]]:
     """Per-strategy health for /purgatory/status: enabled/trading flags and
     30-day scored-signal record. One grouped query; degrades to flags-only
@@ -8928,20 +9371,11 @@ def _strategy_status_block() -> list[dict[str, Any]]:
     counts: dict[str, dict[str, int]] = {}
     if _supabase_client is not None:
         try:
-            since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
-            rows = _page_all(lambda: (
-                _supabase_client.table(_PURGATORY_SIGNALS_TABLE)
-                .select("strategy, outcome")
-                .gte("bar_time", since)
-                .not_.is_("outcome", "null")
-                .order("bar_time", desc=False)
-            ))
-            for r in rows:
-                k = r.get("strategy") or "purgatory"
-                c = counts.setdefault(k, {"n": 0, "wins": 0})
-                c["n"] += 1
-                if r.get("outcome") == "win":
-                    c["wins"] += 1
+            # /purgatory/status is polled by both tabs; the 30-day record
+            # moves by a few signals an hour, so it is counted at most once
+            # per DASH_SLOW_CACHE_TTL_S instead of on every poll.
+            counts = _cached_json(("dash", "strategy-counts"), _strategy_counts_30d,
+                                  ttl=_dash_ttl(_DASH_SLOW_TTL_S))
         except Exception as exc:  # noqa: BLE001
             log.warning("Strategy status query failed: %s", exc)
 
@@ -9420,6 +9854,7 @@ def _save_daily_summary(summary: dict[str, Any], slack_posted: bool) -> None:
             "per_strategy":      summary.get("per_strategy"),
             "slack_posted":      slack_posted,
         }, on_conflict="date").execute()
+        _rows_changed("summaries")
     except Exception as exc:  # noqa: BLE001
         log.warning("Save daily summary failed: %s", exc)
 
@@ -9564,6 +9999,7 @@ def _run_daily_retro_if_due(force_date: str | None = None) -> dict[str, Any] | N
                         "ai_analysis":  ai_text,
                         "ai_posted_at": _now_iso() if ai_posted else None,
                     }).eq("date", date_str).execute()
+                    _rows_changed("summaries")
                 except Exception as exc:  # noqa: BLE001
                     log.warning("AI analysis save failed: %s", exc)
 
@@ -9778,8 +10214,9 @@ def purgatory_summaries(days: int = 30, strategy: str | None = None):
     if _supabase_client is None:
         raise HTTPException(503, "Summaries require Supabase.")
     days = max(1, min(int(days), 365))
-    since = (datetime.now(timezone.utc) - timedelta(days=days)).date().isoformat()
-    try:
+
+    def _read() -> list[dict]:
+        since = (datetime.now(timezone.utc) - timedelta(days=days)).date().isoformat()
         res = (
             _supabase_client.table(_PURGATORY_SUMMARIES_TABLE)
             .select("*")
@@ -9787,7 +10224,11 @@ def purgatory_summaries(days: int = 30, strategy: str | None = None):
             .order("date", desc=True)
             .execute()
         )
-        rows = list(res.data or [])
+        return list(res.data or [])
+
+    try:
+        # Summary rows are written once a day (retro) — kept until then.
+        rows = [dict(r) for r in _cached_by_rev(("dash", "summaries", days), ("summaries",), _read)]
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(502, f"Supabase query failed: {exc}") from exc
     if strategy:
@@ -10029,18 +10470,22 @@ def favicon():
 
 
 @app.get("/healthz")
-def healthz(mem: int = 0):
+def healthz(mem: int = 0, sb: int = 0):
     """Cheap liveness probe — no Supabase, Alpaca, or disk I/O. Use this as
     the keep-warm / uptime-monitor target so the instance stays awake (and
     cold boots report healthy fast) without hammering the heavy scan.
     rss_mb tracks memory against the 512MB free-tier OOM limit. Also trims
     the heap at most every ~4 min (the uptime cron calls this every 5 min,
     so trimming now runs around the clock, not only during market-hours
-    scans). ?mem=1 adds the RSS ring buffer and container/object counts."""
+    scans). ?mem=1 adds the RSS ring buffer and container/object counts.
+    ?sb=1 adds the Supabase egress meter (requests and bytes received since
+    this process started, by table and calling function)."""
     rss = _mem_probe()
     out = {"ok": True, "ts": _now_iso(), "rss_mb": rss}
     if mem:
         out["mem"] = _mem_report()
+    if sb:
+        out["supabase"] = _sb_meter_report()
     return out
 
 
@@ -10226,7 +10671,7 @@ def _swing_log(row: dict) -> None:
     if _supabase_client is None:
         return
     try:
-        _supabase_client.table(_SWING_TABLE).insert(row).execute()
+        _sb_write(_SWING_TABLE, "insert", row).execute()
     except Exception as exc:  # noqa: BLE001
         log.warning("swing_trades insert failed: %s", exc)
 
@@ -10249,13 +10694,28 @@ _swing_week_done_mem: str | None = None   # in-process mirror of the weekly mark
 def _swing_rebalanced_this_week(rows: list[dict] | None = None) -> bool | None:
     """True/False from the marker rows; None when the table could not be
     read (unknown — never treat as 'not yet')."""
+    global _swing_week_done_mem
     wk = _swing_week_key()
     if _swing_week_done_mem == wk:
         return True
     if rows is None:
-        rows = _swing_rows()
-    if rows is None:
-        return None
+        # Scan-loop path (every pass from 09:35 ET until the week is done):
+        # ask for this week's marker row only. Until 2026-12-27 this read
+        # the whole ledger each pass whenever the process had not done the
+        # rebalance itself (every restart after Monday). A marker, once
+        # seen, is remembered like one this process wrote.
+        if _supabase_client is None:
+            return None
+        try:
+            res = (_supabase_client.table(_SWING_TABLE).select("week_key")
+                   .eq("week_key", wk).eq("side", "rebalance").limit(1).execute())
+        except Exception as exc:  # noqa: BLE001
+            log.warning("swing_trades read failed: %s", exc)
+            return None
+        if res.data:
+            _swing_week_done_mem = wk
+            return True
+        return False
     return any(r.get("week_key") == wk and r.get("side") == "rebalance" for r in rows)
 
 
@@ -10610,7 +11070,7 @@ def _pead_log(row: dict) -> None:
     if _supabase_client is None:
         return
     try:
-        _supabase_client.table(_PEAD_TABLE).insert(row).execute()
+        _sb_write(_PEAD_TABLE, "insert", row).execute()
     except Exception as exc:  # noqa: BLE001
         log.warning("pead_trades insert failed: %s", exc)
 
@@ -10633,6 +11093,28 @@ def _pead_entered_today(rows: list[dict] | None, key: str | None = None) -> bool
     if rows is None:
         return None
     return any(r.get("side") == "scan" and r.get("session_key") == key for r in rows)
+
+
+def _pead_scan_marker_exists(key: str) -> bool | None:
+    """Has this session's entry pass already run? True/False from the scan
+    marker row alone (one tiny read, not the whole ledger); None when the
+    table could not be read (unknown — never treat as 'not yet'). A marker,
+    once seen, is remembered for the session like one this process wrote."""
+    global _pead_entry_done_mem
+    if _pead_entry_done_mem == key:
+        return True
+    if _supabase_client is None:
+        return None
+    try:
+        res = (_supabase_client.table(_PEAD_TABLE).select("session_key")
+               .eq("session_key", key).eq("side", "scan").limit(1).execute())
+    except Exception as exc:  # noqa: BLE001
+        log.warning("pead_trades read failed: %s", exc)
+        return None
+    if res.data:
+        _pead_entry_done_mem = key
+        return True
+    return False
 
 
 def _pead_recent_events(session, universe: list[str]) -> tuple[list[dict], str]:
@@ -10887,7 +11369,7 @@ def _maybe_run_pead(now=None) -> dict | None:
     hhmm = now.strftime("%H:%M"); key = _pead_session_key(now.date())
     out: dict[str, Any] = {}
     if hhmm >= PEAD_ENTRY_AFTER_ET and _pead_entry_done_mem != key:
-        done = _pead_entered_today(_pead_rows(), key)
+        done = _pead_scan_marker_exists(key)
         if done is None:
             log.warning("PEAD: ledger unreadable this pass; skipping entries (fail closed).")
         elif not done:

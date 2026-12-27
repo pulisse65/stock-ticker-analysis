@@ -4,6 +4,10 @@ os.environ.setdefault("OPENROUTER_API_KEY", "x")
 sys.path.insert(0, "/Users/paululisse/Documents/Stock Ticker Analysis")
 import main
 main._DASH_CACHE_TTL_S = 0   # endpoint tests call the same routes with different fakes
+# Same reason: the all-orders mirror keeps the old part of the orders table
+# between calls, and most fakes below neither filter nor persist. Tests of the
+# mirror itself (EGRESS section) turn it on against a filtering fake.
+main._ORDERS_MIRROR_MAX_AGE_S = 0
 import pandas as pd
 
 # 2026-07-08 is EDT: 9:30 ET = 13:30 UTC
@@ -769,7 +773,7 @@ e2 = {"id": 12, "submitted_at": (_now - _td(minutes=31)).isoformat(), "raw": {}}
 main._start_hold_study_tracking(e2, 1.0)
 check("hold-study start: no-op when entry+30 already passed", "hold_study" not in e2["raw"] and len(main._supabase_client.updates) == n_before)
 # sampler: one row with an active hold_study and a done shadow
-_saved_page, _saved_quote, _saved_en = main._page_all, main._quote_snapshot, main._alpaca_enabled
+_saved_page, _saved_quote, _saved_en = main._fetch_tracked_entries, main._quote_snapshot, main._alpaca_enabled
 rows = [{"id": 21, "option_symbol": "AAPL261017C00250000", "qty": 1, "fill_price": 1.0,
          "raw": {"shadow": {"done": True, "samples": []},
                  "hold_study": {"until": (_now + _td(minutes=10)).isoformat(), "samples": [], "done": False}}},
@@ -777,7 +781,7 @@ rows = [{"id": 21, "option_symbol": "AAPL261017C00250000", "qty": 1, "fill_price
          "raw": {"hold_study": {"until": (_now - _td(seconds=30)).isoformat(), "samples": [{"mid": 1.1}], "done": False}}},
         {"id": 23, "option_symbol": "MSFT261017C00500000", "qty": 1, "fill_price": 1.0, "raw": {"hold_study": {"done": True}}}]
 _qcalls = []
-main._page_all = lambda build, page_size=1000: rows
+main._fetch_tracked_entries = lambda: rows      # the sampler's read seam (the two-step read has its own tests in EGRESS)
 main._quote_snapshot = lambda opt: _qcalls.append(opt) or {"mid": 1.2, "bid": 1.1, "ask": 1.3, "at": _now.isoformat()}
 main._alpaca_enabled = lambda: True
 main._supabase_client.updates.clear()
@@ -786,7 +790,7 @@ ups = dict(main._supabase_client.updates)
 check("sampler: quotes each contract once per pass, skips done rows", _qcalls == ["AAPL261017C00250000"] and n == 2 and 23 not in ups)
 check("sampler: active hold_study gets a sample and stays open", ups[21]["raw"]["hold_study"]["samples"][0]["mid"] == 1.2 and ups[21]["raw"]["hold_study"]["done"] is False and ups[21]["raw"]["shadow"]["done"] is True)
 check("sampler: past-deadline hold_study finalizes", ups[22]["raw"]["hold_study"]["done"] is True and len(ups[22]["raw"]["hold_study"]["samples"]) == 2 and "finalized_at" in ups[22]["raw"]["hold_study"])
-main._page_all, main._quote_snapshot, main._alpaca_enabled = _saved_page, _saved_quote, _saved_en
+main._fetch_tracked_entries, main._quote_snapshot, main._alpaca_enabled = _saved_page, _saved_quote, _saved_en
 main._supabase_client = None
 resp = client.get("/purgatory/hold-study")
 check("hold-study without Supabase -> 503", resp.status_code == 503)
@@ -808,16 +812,22 @@ check("prune: keeps the filled exit, drops no_position dupes; lone/first-of-kind
 check("prune: single exits never selected", main._select_synthetic_exit_ids(ex[:1]) == [])
 
 class _PageQ:
-    def __init__(self, sb): self.sb = sb; self.role = None; self.filters = []
+    def __init__(self, sb): self.sb = sb; self.role = None; self.filters = []; self.ids = None
     def select(self, cols): self.cols = cols; return self
     def eq(self, k, v):
         if k == "role": self.role = v
         return self
     def gte(self, k, v): self.filters.append(("gte", v)); return self
     def lt(self, k, v): self.filters.append(("lt", v)); return self
+    def in_(self, k, vals): self.ids = list(vals); return self
     def order(self, *a, **k): return self
     def range(self, a, b): self.a, self.b = a, b; return self
     def execute(self):
+        if self.ids is not None:       # the second step: full rows for the open ids only
+            self.sb.calls.append(("by_id", self.cols, tuple(self.ids)))
+            class R: pass
+            r = R(); r.data = [e for e in self.sb.entries if e["id"] in self.ids]; return r
+        if self.role == "entry": self.sb.entry_cols = self.cols
         src = self.sb.entries if self.role == "entry" else self.sb.exits
         self.sb.calls.append((self.role, self.a, self.b))
         class R: pass
@@ -836,6 +846,9 @@ _saved_sb5 = main._supabase_client; main._supabase_client = _PageSB(ents, exits)
 open_e = main._fetch_open_entries_for_sweep(0)
 check("sweep: exits are paged past 1000 -> only the truly open entry remains", [e["signal_ticker"] for e in open_e] == ["T2"], str([e["signal_ticker"] for e in open_e]))
 check("sweep: exits read used 2 pages and a lookback bound", [c for c in main._supabase_client.calls if c[0] == "exit"] == [("exit", 0, 999), ("exit", 1000, 1999)])
+check("sweep: entries are listed by key columns only; full rows are fetched for the open id alone",
+      main._supabase_client.entry_cols == main._OPEN_ENTRY_KEY_COLS and "raw" not in main._supabase_client.entry_cols
+      and [c for c in main._supabase_client.calls if c[0] == "by_id"] == [("by_id", "*", (102,))], str(main._supabase_client.calls[-2:]))
 main._supabase_client = _saved_sb5
 _saved_tok2 = main.EXTERNAL_SIGNAL_TOKEN; main.EXTERNAL_SIGNAL_TOKEN = "t0k"
 resp = client.post("/purgatory/admin/prune-synthetic-exits")
