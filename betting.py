@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import re
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,7 +43,17 @@ WRITABLE_FIELDS = (
     "profit",
     "graded_on",
     "notes",
+    "confidence_pct",
+    "ev_pct",
 )
+
+# Optional percentage fields. Aliases are accepted on write; storage and
+# responses always use the canonical names.
+PCT_ALIASES = {
+    "confidence_pct": "confidence",
+    "ev_pct": "ev",
+}
+_PCT_NUMBER = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
 INSERT_REQUIRED = (
     "recommended",
     "slate",
@@ -133,6 +145,63 @@ def _as_number(value: Any, field: str, *, allow_null: bool = False) -> float | N
         raise ValueError(f"{field} must be a number") from exc
 
 
+def _as_float_or_none(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(n):
+        return None
+    return n
+
+
+def parse_pct(value: Any, field: str, *, lo: float | None = None, hi: float | None = None) -> float | None:
+    """Coerce a percentage. Blank and JSON null become null.
+
+    Accepts numbers and strings such as ``68%``, ``68.5``, ``+4.5%``, ``-1.2``.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be a number")
+    if isinstance(value, (int, float)):
+        n = float(value)
+    else:
+        text = str(value).strip()
+        if not text:
+            return None
+        text = (
+            text.replace("−", "-")
+            .replace("–", "-")
+            .replace("%", "")
+            .replace(" ", "")
+            .replace("\u00a0", "")
+        )
+        if not text:
+            return None
+        if not _PCT_NUMBER.fullmatch(text):
+            raise ValueError(f"{field} must be a number")
+        n = float(text)
+    if not math.isfinite(n):
+        raise ValueError(f"{field} must be a finite number")
+    n = round(n, 4)
+    if lo is not None and hi is not None and (n < lo or n > hi):
+        raise ValueError(f"{field} must be between {lo:g} and {hi:g}")
+    return n
+
+
+def _read_pct(raw: dict[str, Any], canonical: str, *, lo: float | None = None, hi: float | None = None) -> tuple[float | None, bool]:
+    """Return (value, present). Canonical key wins over its alias."""
+    alias = PCT_ALIASES[canonical]
+    if canonical in raw:
+        return parse_pct(raw[canonical], canonical, lo=lo, hi=hi), True
+    if alias in raw:
+        return parse_pct(raw[alias], canonical, lo=lo, hi=hi), True
+    return None, False
+
+
 def _as_id(value: Any) -> int | None:
     if value is None or (isinstance(value, str) and not str(value).strip()):
         return None
@@ -151,6 +220,8 @@ def normalize_fields(raw: dict[str, Any], *, partial: bool) -> dict[str, Any]:
         raise ValueError("each bet must be an object")
     out: dict[str, Any] = {}
     for key in WRITABLE_FIELDS:
+        if key in PCT_ALIASES:
+            continue
         if key not in raw:
             if partial:
                 continue
@@ -189,6 +260,12 @@ def normalize_fields(raw: dict[str, Any], *, partial: bool) -> dict[str, Any]:
             if not text:
                 raise ValueError(f"{key} is required")
             out[key] = text
+    confidence, has_confidence = _read_pct(raw, "confidence_pct", lo=0, hi=100)
+    if has_confidence:
+        out["confidence_pct"] = confidence
+    ev, has_ev = _read_pct(raw, "ev_pct")
+    if has_ev:
+        out["ev_pct"] = ev
     return out
 
 
@@ -210,6 +287,8 @@ def public_row(row: dict[str, Any]) -> dict[str, Any]:
         "stake": None if stake is None else float(stake),
         "result": row.get("result") or "pending",
         "profit": None if profit is None or profit == "" else float(profit),
+        "confidence_pct": _as_float_or_none(row.get("confidence_pct")),
+        "ev_pct": _as_float_or_none(row.get("ev_pct")),
         "graded_on": row.get("graded_on") or None,
         "notes": row.get("notes") or None,
         "created_at": row.get("created_at"),
@@ -524,11 +603,25 @@ def _accumulate(bucket: dict[str, Any], row: dict[str, Any]) -> None:
     bucket["total_profit"] += float(profit or 0)
 
 
+def _mean_pct(rows: list[dict[str, Any]], key: str) -> float | None:
+    """Mean of non-null percentage values. Null when no row has the field."""
+    vals = []
+    for row in rows:
+        n = _as_float_or_none(row.get(key))
+        if n is not None:
+            vals.append(n)
+    if not vals:
+        return None
+    return round(sum(vals) / len(vals), 2)
+
+
 def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Record, stake, profit, ROI, and per-bet-type breakdown.
 
     ROI is total_profit / total_staked on graded bets only. Zero graded
     bets (or zero graded stake) yields roi_pct = null — never a division.
+    avg_confidence_pct and avg_ev_pct average the rows that have a value;
+    they are null when none of the rows do.
     """
     overall = _empty_bucket()
     by_type = {name: _empty_bucket() for name in BET_TYPES}
@@ -539,6 +632,8 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
             _accumulate(by_type[bet_type], row)
     return {
         **_finalize_bucket(overall),
+        "avg_confidence_pct": _mean_pct(rows, "confidence_pct"),
+        "avg_ev_pct": _mean_pct(rows, "ev_pct"),
         "by_bet_type": {name: _finalize_bucket(bucket) for name, bucket in by_type.items()},
     }
 

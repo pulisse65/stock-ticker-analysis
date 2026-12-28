@@ -24,7 +24,7 @@ import requests
 import collections
 import yfinance as yf
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -11539,6 +11539,9 @@ def get_bets(book: str = "all", status: str = "all"):
     book=all|placed|paper (real ProphetX vs paper picks).
     status=all|pending|graded. Summary follows `book` only so the record
     still shows pending count when the table is filtered to graded rows.
+    Each bet includes nullable confidence_pct (0–100) and ev_pct.
+    Summary adds avg_confidence_pct and avg_ev_pct over rows in the
+    selected book that have a value; both are null when none do.
     """
     try:
         return betting.book_payload(book=book, status=status)
@@ -11550,7 +11553,16 @@ def get_bets(book: str = "all", status: str = "all"):
 async def post_bets(request: Request):
     """Upsert one bet or a batch. Auth: Authorization: Bearer $BETTING_API_TOKEN
     (or X-Betting-Token). Existing ids accept partial updates so Degen can
-    grade a row with just result / profit / graded_on / notes."""
+    grade a row with just result / profit / graded_on / notes, or backfill
+    confidence_pct (alias confidence) and ev_pct (alias ev).
+
+    Omitted confidence/EV on a new row stores null. Omitted on an existing
+    id leaves the stored value unchanged. Numeric strings such as "68%",
+    "68.5", "+4.5%", and "-1.2" are normalized to floats. confidence_pct
+    outside 0..100 is rejected. When every row is rejected, the response
+    is HTTP 422 with the rejected list; a mixed batch still returns 200
+    with the accepted rows and the rejected list.
+    """
     _require_betting_token(request)
     try:
         body = await request.json()
@@ -11568,16 +11580,26 @@ async def post_bets(request: Request):
         except Exception as exc:  # noqa: BLE001
             log.warning("Betting upsert failed: %s", exc)
             raise HTTPException(503, "Betting store unavailable.") from exc
-    return {
+    payload = {
         "accepted": len(saved),
         "rejected": rejected,
         "bets": [betting.public_row(r) for r in saved],
     }
+    if not saved and rejected:
+        if len(rejected) == 1:
+            payload["detail"] = rejected[0]["reason"]
+        return JSONResponse(status_code=422, content=payload)
+    return payload
 
 
 @app.patch("/bets/{bet_id}")
 async def patch_bet(bet_id: int, request: Request):
-    """Partial update of one existing bet. Same auth as POST /bets."""
+    """Partial update of one existing bet. Same auth as POST /bets.
+
+    Accepts confidence_pct / confidence and ev_pct / ev, including a
+    backfill onto an existing id. A validation failure returns HTTP 422
+    with the rejected list and leaves the stored row unchanged.
+    """
     _require_betting_token(request)
     try:
         body = await request.json()
@@ -11595,7 +11617,14 @@ async def patch_bet(bet_id: int, request: Request):
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     if rejected:
-        raise HTTPException(400, rejected[0]["reason"])
+        return JSONResponse(
+            status_code=422,
+            content={
+                "accepted": 0,
+                "rejected": rejected,
+                "detail": rejected[0]["reason"],
+            },
+        )
     try:
         saved = betting.upsert_bets(prepared)
     except Exception as exc:  # noqa: BLE001
