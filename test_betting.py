@@ -239,6 +239,9 @@ check("0 graded bets: ROI is null, stake/profit 0",
       zero["roi_pct"] is None and zero["total_staked"] == 0 and zero["graded"] == 0
       and zero["record"] == "0-0-0",
       str(zero))
+check("empty book averages are null",
+      zero["avg_confidence_pct"] is None and zero["avg_ev_pct"] is None,
+      str(zero))
 betting.upsert_bets([{**sample_bet(), "id": 1}])
 pending_only = betting.summarize(betting.list_bets())
 check("pending-only book: ROI stays null (no division by zero)",
@@ -302,21 +305,265 @@ resp = client.post(
 listed = client.get("/bets").json()["bets"]
 check("HTTP bulk upsert is idempotent", resp.json()["accepted"] == 42 and len(listed) == 43, str(len(listed)))
 
+# ---- confidence_pct / ev_pct ----
+conf_dir = tempfile.TemporaryDirectory()
+conf_json = Path(conf_dir.name) / "confidence.json"
+betting.set_json_path(conf_json)
+
+check("68% normalizes to 68", betting.parse_pct("68%", "confidence_pct", lo=0, hi=100) == 68.0)
+check("68.5 stays 68.5", betting.parse_pct("68.5", "confidence_pct", lo=0, hi=100) == 68.5)
+check("+4.5% normalizes to 4.5", betting.parse_pct("+4.5%", "ev_pct") == 4.5)
+check("-1.2 normalizes to -1.2", betting.parse_pct("-1.2", "ev_pct") == -1.2)
+check("spaced percent string normalizes", betting.parse_pct("  -1.2 % ", "ev_pct") == -1.2)
+check("numeric confidence is accepted", betting.parse_pct(68.5, "confidence_pct", lo=0, hi=100) == 68.5)
+check("blank confidence becomes null", betting.parse_pct("  ", "confidence_pct", lo=0, hi=100) is None)
+check("null confidence stays null", betting.parse_pct(None, "confidence_pct", lo=0, hi=100) is None)
+
+fields = betting.normalize_fields(
+    {**sample_bet(), "confidence": "68%", "ev": "+4.5%"},
+    partial=False,
+)
+check("aliases map onto canonical fields",
+      fields["confidence_pct"] == 68.0 and fields["ev_pct"] == 4.5, str(fields))
+fields = betting.normalize_fields(
+    {**sample_bet(), "confidence_pct": "68.5", "ev_pct": "-1.2"},
+    partial=False,
+)
+check("canonical string fields normalize",
+      fields["confidence_pct"] == 68.5 and fields["ev_pct"] == -1.2, str(fields))
+
+def _rejected_reason(payload):
+    prepared, rejected = betting.prepare_upserts([payload], set())
+    return prepared, rejected
+
+prepared, rejected = _rejected_reason(sample_bet(id=1, confidence_pct=0, ev_pct=0))
+check("confidence 0 and EV 0 are valid",
+      rejected == [] and prepared[0]["confidence_pct"] == 0.0 and prepared[0]["ev_pct"] == 0.0,
+      str(rejected))
+prepared, rejected = _rejected_reason(sample_bet(id=1, confidence_pct="100%"))
+check("confidence 100 is valid",
+      rejected == [] and prepared[0]["confidence_pct"] == 100.0, str(rejected))
+prepared, rejected = _rejected_reason(sample_bet(id=1, confidence_pct=101))
+check("confidence above 100 is rejected",
+      prepared == [] and rejected and "between 0 and 100" in rejected[0]["reason"], str(rejected))
+prepared, rejected = _rejected_reason(sample_bet(id=1, confidence="-1%"))
+check("confidence below 0 is rejected",
+      prepared == [] and rejected and "between 0 and 100" in rejected[0]["reason"], str(rejected))
+prepared, rejected = _rejected_reason(sample_bet(id=1, ev_pct="not-a-number"))
+check("non-numeric EV is rejected",
+      prepared == [] and rejected and "ev_pct must be a number" in rejected[0]["reason"], str(rejected))
+
+# Legacy JSON rows without the new keys still read as null.
+legacy = {
+    **sample_bet(),
+    "id": 1,
+    "result": "pending",
+    "created_at": "2026-12-23T00:00:00+00:00",
+    "updated_at": "2026-12-23T00:00:00+00:00",
+}
+conf_json.write_text(__import__("json").dumps({"bets": [legacy]}))
+legacy_pub = betting.public_row(betting.list_bets()[0])
+check("legacy JSON row returns null confidence and EV",
+      legacy_pub["confidence_pct"] is None and legacy_pub["ev_pct"] is None, str(legacy_pub))
+legacy_summary = betting.summarize(betting.list_bets())
+check("legacy book averages stay null",
+      legacy_summary["avg_confidence_pct"] is None and legacy_summary["avg_ev_pct"] is None,
+      str(legacy_summary))
+
+# Fresh book for averages and backfill.
+conf_json.write_text("{}")
+book = [
+    {**sample_bet(bet="Paper A"), "id": 1, "tier": "straight", "confidence_pct": 80, "ev_pct": 5.0},
+    {**sample_bet(bet="Paper B", matchup="Bills at Dolphins"), "id": 2, "tier": "straight",
+     "confidence_pct": "60", "ev_pct": "-1.0", "result": "win", "profit": 50},
+    {**sample_bet(bet="Paper C", matchup="Chiefs at Raiders"), "id": 3, "tier": "parlay"},
+    {**sample_bet(bet="Real D", matchup="Rams at Seahawks", tier="placed", stake=1), "id": 4,
+     "confidence": 50, "ev": 2},
+]
+prepared, rejected = betting.prepare_upserts(book, set())
+check("confidence book accepted", rejected == [] and len(prepared) == 4, str(rejected))
+saved = betting.upsert_bets(prepared)
+by_id = {int(r["id"]): r for r in saved}
+check("new row without confidence stores null",
+      by_id[3]["confidence_pct"] is None and by_id[3]["ev_pct"] is None, str(by_id[3]))
+check("string and alias writes store floats",
+      float(by_id[2]["confidence_pct"]) == 60.0 and float(by_id[2]["ev_pct"]) == -1.0
+      and float(by_id[4]["confidence_pct"]) == 50.0 and float(by_id[4]["ev_pct"]) == 2.0,
+      str(by_id))
+
+# Partial backfill must not wipe the other edge fields or the matchup.
+prepared, rejected = betting.prepare_upserts(
+    [{"id": 3, "confidence": "68%", "ev": "+4.5%"}],
+    betting.existing_id_set(),
+)
+check("backfill payload accepted", rejected == [] and len(prepared) == 1, str(rejected))
+betting.upsert_bets(prepared)
+backfilled = next(r for r in betting.list_bets() if int(r["id"]) == 3)
+check("partial backfill sets confidence and EV",
+      float(backfilled["confidence_pct"]) == 68.0 and float(backfilled["ev_pct"]) == 4.5
+      and backfilled["matchup"] == "Chiefs at Raiders",
+      str(backfilled))
+prepared, rejected = betting.prepare_upserts([{"id": 3, "notes": "kept"}], betting.existing_id_set())
+betting.upsert_bets(prepared)
+kept = next(r for r in betting.list_bets() if int(r["id"]) == 3)
+check("omitted confidence on update preserves stored values",
+      float(kept["confidence_pct"]) == 68.0 and float(kept["ev_pct"]) == 4.5 and kept["notes"] == "kept",
+      str(kept))
+prepared, rejected = betting.prepare_upserts(
+    [{"id": 3, "confidence_pct": None}],
+    betting.existing_id_set(),
+)
+betting.upsert_bets(prepared)
+cleared = next(r for r in betting.list_bets() if int(r["id"]) == 3)
+check("explicit null clears confidence and keeps EV",
+      cleared["confidence_pct"] is None and float(cleared["ev_pct"]) == 4.5, str(cleared))
+
+# Restore a known confidence on row 3 for the average checks.
+betting.upsert_bets([{"id": 3, "confidence_pct": 68.5, "ev_pct": 4.5}])
+
+all_summary = betting.book_payload("all", "all")["summary"]
+# (80 + 60 + 68.5 + 50) / 4 = 64.625 -> 64.62; (5 - 1 + 4.5 + 2) / 4 = 2.625 -> 2.62
+check("all-book averages skip nothing once every row has values",
+      all_summary["avg_confidence_pct"] == 64.62 and all_summary["avg_ev_pct"] == 2.62,
+      str(all_summary))
+paper_summary = betting.book_payload("paper", "all")["summary"]
+# (80 + 60 + 68.5) / 3 = 69.5; (5 - 1 + 4.5) / 3 = 2.833... -> 2.83
+check("paper averages use only paper rows",
+      paper_summary["avg_confidence_pct"] == 69.5 and paper_summary["avg_ev_pct"] == 2.83,
+      str(paper_summary))
+placed_summary = betting.book_payload("placed", "pending")["summary"]
+check("placed summary ignores status filter and keeps existing fields",
+      placed_summary["avg_confidence_pct"] == 50.0 and placed_summary["avg_ev_pct"] == 2.0
+      and placed_summary["count"] == 1 and "roi_pct" in placed_summary
+      and "by_bet_type" in placed_summary,
+      str(placed_summary))
+
+# One null row must not pull the average toward zero.
+betting.upsert_bets([{"id": 3, "confidence_pct": None, "ev_pct": None}])
+skipped = betting.book_payload("paper", "all")["summary"]
+check("averages ignore null rows",
+      skipped["avg_confidence_pct"] == 70.0 and skipped["avg_ev_pct"] == 2.0,
+      str(skipped))
+
+resp = client.get("/bets?book=paper")
+body = resp.json()
+check("GET /bets returns confidence and EV on every row",
+      resp.status_code == 200
+      and all("confidence_pct" in b and "ev_pct" in b for b in body["bets"])
+      and body["summary"]["avg_confidence_pct"] == 70.0
+      and body["summary"]["avg_ev_pct"] == 2.0,
+      str(body["summary"]))
+
+resp = client.post(
+    "/bets",
+    json=sample_bet(id=10, bet="No edge yet"),
+    headers={"Authorization": "Bearer bet-secret"},
+)
+created = resp.json()["bets"][0]
+check("POST without confidence defaults both fields to null",
+      resp.status_code == 200 and created["confidence_pct"] is None and created["ev_pct"] is None,
+      str(created))
+
+resp = client.post(
+    "/bets",
+    json=sample_bet(id=11, bet="Alias write", confidence="68.5%", ev="+4.5%"),
+    headers={"Authorization": "Bearer bet-secret"},
+)
+created = resp.json()["bets"][0]
+check("POST accepts aliases and percent strings",
+      resp.status_code == 200 and created["confidence_pct"] == 68.5 and created["ev_pct"] == 4.5,
+      str(created))
+
+resp = client.post(
+    "/bets",
+    json=sample_bet(id=12, bet="Too sure", confidence_pct="101%"),
+    headers={"Authorization": "Bearer bet-secret"},
+)
+check("POST out-of-range confidence returns 422 in rejected",
+      resp.status_code == 422 and resp.json()["accepted"] == 0
+      and resp.json()["rejected"] and "between 0 and 100" in resp.json()["rejected"][0]["reason"],
+      str(resp.json())[:240])
+listed_ids = {int(b["id"]) for b in client.get("/bets").json()["bets"]}
+check("rejected confidence does not create a row", 12 not in listed_ids, str(sorted(listed_ids)))
+
+resp = client.post(
+    "/bets",
+    json={"bets": [
+        sample_bet(id=13, bet="Good row", confidence_pct=64, ev_pct=-1.2),
+        sample_bet(id=14, bet="Bad row", confidence_pct=-4),
+    ]},
+    headers={"Authorization": "Bearer bet-secret"},
+)
+check("mixed batch keeps the good row and rejects the bad one",
+      resp.status_code == 200 and resp.json()["accepted"] == 1
+      and resp.json()["rejected"] and resp.json()["bets"][0]["confidence_pct"] == 64.0
+      and resp.json()["bets"][0]["ev_pct"] == -1.2,
+      str(resp.json())[:240])
+
+resp = client.patch(
+    "/bets/10",
+    json={"confidence": "72%", "ev": "-1.2"},
+    headers={"Authorization": "Bearer bet-secret"},
+)
+check("PATCH backfills confidence and EV",
+      resp.status_code == 200 and resp.json()["bet"]["confidence_pct"] == 72.0
+      and resp.json()["bet"]["ev_pct"] == -1.2
+      and resp.json()["bet"]["matchup"] == "Patriots at Jets",
+      str(resp.json())[:240])
+resp = client.patch(
+    "/bets/10",
+    json={"notes": "still 72"},
+    headers={"Authorization": "Bearer bet-secret"},
+)
+check("PATCH without confidence preserves the backfill",
+      resp.status_code == 200 and resp.json()["bet"]["confidence_pct"] == 72.0
+      and resp.json()["bet"]["ev_pct"] == -1.2 and resp.json()["bet"]["notes"] == "still 72",
+      str(resp.json())[:240])
+resp = client.patch(
+    "/bets/10",
+    json={"confidence_pct": 140},
+    headers={"Authorization": "Bearer bet-secret"},
+)
+check("PATCH out-of-range confidence returns 422",
+      resp.status_code == 422 and "between 0 and 100" in resp.json()["detail"],
+      str(resp.json())[:240])
+still = next(b for b in client.get("/bets").json()["bets"] if int(b["id"]) == 10)
+check("rejected PATCH leaves stored confidence unchanged",
+      still["confidence_pct"] == 72.0 and still["ev_pct"] == -1.2, str(still))
+
+betting.set_json_path(_json)
+conf_dir.cleanup()
+
 # ---- fake Supabase backend ----
 fake = _FakeSB()
 main._supabase_client = fake
 betting.bind(lambda: main._supabase_client, json_path=_json)
 prepared, rejected = betting.prepare_upserts(
-    [sample_bet(id=1), sample_bet(id=2, bet="Rams ML")],
+    [sample_bet(id=1, confidence_pct="68.5%", ev_pct="+4.5%"), sample_bet(id=2, bet="Rams ML")],
     set(),
 )
 check("supabase prepare insert", rejected == [])
 betting.upsert_bets(prepared)
 betting.upsert_bets(prepared)
 check("supabase upsert writes once per id", len(fake.store["rows"]) == 2, str(fake.store["rows"]))
+row1 = next(r for r in fake.store["rows"] if int(r["id"]) == 1)
+row2 = next(r for r in fake.store["rows"] if int(r["id"]) == 2)
+check("supabase stores confidence and EV, null when omitted",
+      float(row1["confidence_pct"]) == 68.5 and float(row1["ev_pct"]) == 4.5
+      and row2["confidence_pct"] is None and row2["ev_pct"] is None,
+      str(fake.store["rows"]))
 betting.upsert_bets([{"id": 1, "result": "win", "profit": 119, "graded_on": "2026-12-27"}])
 row1 = next(r for r in fake.store["rows"] if int(r["id"]) == 1)
 check("supabase partial grade keeps sport", row1["result"] == "win" and row1["sport"] == "NFL", str(row1))
+check("supabase partial grade keeps confidence and EV",
+      float(row1["confidence_pct"]) == 68.5 and float(row1["ev_pct"]) == 4.5, str(row1))
+prepared, rejected = betting.prepare_upserts([{"id": 2, "ev": "-1.2%"}], betting.existing_id_set())
+check("supabase alias backfill accepted", rejected == [] and prepared[0]["ev_pct"] == -1.2, str(rejected))
+betting.upsert_bets(prepared)
+row2 = next(r for r in fake.store["rows"] if int(r["id"]) == 2)
+check("supabase partial backfill sets EV",
+      row2["confidence_pct"] is None and float(row2["ev_pct"]) == -1.2 and row2["sport"] == "NFL",
+      str(row2))
 listed = betting.list_bets()
 check("supabase list returns stored rows", len(listed) == 2)
 

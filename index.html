@@ -820,15 +820,27 @@
     }
     .bets-table td { border-bottom: 1px solid var(--line); padding: 9px 8px; vertical-align: top; color: var(--ink-dim); }
     .bets-table td.bet-main { color: var(--ink); font-weight: 600; }
+    .bets-table th.num, .bets-table td.num { text-align: right; white-space: nowrap; }
+    .bets-table.bets-book th, .bets-table.bets-book td { padding: 8px 6px; }
+    .bets-table.bets-book td.bet-main { max-width: 11.5rem; }
+    .bets-table.bets-book td.matchup { max-width: 10.5rem; }
+    .bets-table .bet-sub {
+      display: block; margin-top: 2px; font-size: 11px; line-height: 15px;
+      font-weight: 500; color: var(--ink-faint);
+    }
     .bet-card {
       border: 1px solid var(--line-card); border-radius: 14px;
       background: var(--bg-card); padding: 14px;
     }
     .bets-mobile { display: none; }
-    @media (max-width: 767px) {
-      .bet-filter-btn { min-height: 44px; }
+    /* The book table needs the full desktop shell. Below that, cards keep
+       Confidence and EV readable without a horizontal scroll. */
+    @media (max-width: 1199px) {
       .bets-desktop { display: none; }
       .bets-mobile { display: grid; gap: 10px; }
+    }
+    @media (max-width: 767px) {
+      .bet-filter-btn { min-height: 44px; }
     }
     #clear-history-btn {
       border: 1px solid transparent; border-radius: 10px;
@@ -1546,7 +1558,7 @@
         <div class="flex items-start justify-between gap-4 flex-wrap mb-3">
           <div>
             <h2 class="section-heading font-semibold text-ink"><svg class="line-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/><path d="M8 15h3"/><path d="M14 15h2"/></svg>Betting book</h2>
-            <p class="text-xs text-ink-faint mt-0.5 max-w-2xl">Paper picks and real ProphetX bets, graded as results land. Real placed bets use a $1 stake; paper rows are the listed card at the recorded stake. Nothing here places a wager.</p>
+            <p class="text-xs text-ink-faint mt-0.5 max-w-2xl">Paper picks and real ProphetX bets, graded as results land. Confidence and expected value show on each row when they are recorded. Real placed bets use a $1 stake; paper rows are the listed card at the recorded stake. Nothing here places a wager.</p>
           </div>
           <button id="betting-refresh-btn" type="button" class="btn-ghost px-3 py-1.5 text-sm">Refresh</button>
         </div>
@@ -1567,7 +1579,7 @@
 
       <section class="card">
         <h3 class="card-title mb-3">Overall performance</h3>
-        <div id="betting-tiles" class="grid grid-cols-2 lg:grid-cols-4 gap-3"></div>
+        <div id="betting-tiles" class="grid grid-cols-2 md:grid-cols-3 gap-3"></div>
       </section>
 
       <section class="card">
@@ -1578,7 +1590,7 @@
       <section class="card">
         <div class="flex items-baseline justify-between gap-3 flex-wrap mb-3">
           <h3 class="card-title">Bets</h3>
-          <div class="text-[11px] text-ink-faint">Pending rows stay open until a result is graded.</div>
+          <div class="text-[11px] text-ink-faint">Pending rows stay open until a result is graded. Confidence and EV show — when unset.</div>
         </div>
         <div id="betting-rows" class="text-sm text-ink-dim">—</div>
       </section>
@@ -5123,10 +5135,43 @@ function _betRoiText(roi) {
   return `${sign}${Math.abs(n).toFixed(1)}%`;
 }
 
-function _betTile(label, value, cls = "text-ink") {
+function _betUnset(v) {
+  return v === null || v === undefined || v === "" || Number.isNaN(Number(v));
+}
+
+function _betTenths(v) {
+  return Math.round((Math.abs(Number(v)) + 1e-9) * 10);
+}
+
+function _betConfidenceText(v) {
+  if (_betUnset(v)) return "—";
+  const tenths = _betTenths(v);
+  const body = tenths % 10 === 0 ? String(tenths / 10) : (tenths / 10).toFixed(1);
+  return `${body}%`;
+}
+
+function _betEvText(v) {
+  if (_betUnset(v)) return "—";
+  const tenths = _betTenths(v);
+  const body = (tenths / 10).toFixed(1);
+  if (Number(v) < 0 && tenths !== 0) return `-${body}%`;
+  return `+${body}%`;
+}
+
+function _betEvCls(v) {
+  if (_betUnset(v)) return "text-ink-faint";
+  return _pnlCls(v);
+}
+
+function _betConfidenceCls(v) {
+  return _betUnset(v) ? "text-ink-faint" : "text-ink";
+}
+
+function _betTile(label, value, cls = "text-ink", sub = "") {
   return `<div class="border border-line rounded-lg p-3">
     <div class="text-[11px] font-bold uppercase tracking-wider text-ink-faint">${label}</div>
-    <div class="text-lg font-semibold mono ${cls}">${value}</div>
+    <div class="text-lg font-semibold mono ${cls} leading-tight">${value}</div>
+    ${sub ? `<div class="text-xs text-ink-dim mt-1">${sub}</div>` : ""}
   </div>`;
 }
 
@@ -5138,12 +5183,13 @@ function renderBetting(data) {
   const meta = document.getElementById("betting-meta");
   if (!tiles || !byType || !rowsEl) return;
 
-  const record = `${s.record || "0-0-0"} · ${s.pending || 0} pending`;
   tiles.innerHTML = [
-    _betTile("Record", escapeHTML(record)),
+    _betTile("Record", escapeHTML(s.record || "0-0-0"), "text-ink", `${s.pending || 0} pending`),
     _betTile("Total staked", s.total_staked == null ? "—" : `$${Number(s.total_staked).toFixed(2)}`),
     _betTile("Total profit", _fmtUsd(s.total_profit), _pnlCls(s.total_profit)),
     _betTile("ROI", _betRoiText(s.roi_pct), _pnlCls(s.roi_pct)),
+    _betTile("Avg confidence", _betConfidenceText(s.avg_confidence_pct), _betConfidenceCls(s.avg_confidence_pct)),
+    _betTile("Avg EV", _betEvText(s.avg_ev_pct), _betEvCls(s.avg_ev_pct)),
   ].join("");
 
   const types = ["moneyline", "spread", "total", "prop", "parlay"];
@@ -5184,24 +5230,24 @@ function renderBetting(data) {
   }
 
   const desktop = `
-    <div class="bets-desktop overflow-x-auto">
-      <table class="bets-table">
+    <div class="bets-desktop">
+      <table class="bets-table bets-book">
         <thead><tr>
-          <th>Bet</th><th>Matchup</th><th>Sport</th><th>Type</th><th>Book</th>
-          <th>Odds</th><th>Stake</th><th>Result</th><th>Profit</th><th>Start</th><th>Notes</th>
+          <th>Bet</th><th>Matchup</th><th>Book</th>
+          <th class="num">Odds</th><th class="num">Stake</th>
+          <th class="num">Confidence</th><th class="num">EV</th>
+          <th>Result</th><th class="num">Profit</th>
         </tr></thead>
         <tbody>${bets.map(b => `<tr>
-          <td class="bet-main">${escapeHTML(b.bet || "")}<div class="text-[11px] text-ink-faint font-medium">${escapeHTML(b.slate || "")}</div></td>
-          <td>${escapeHTML(b.matchup || "")}</td>
-          <td>${escapeHTML(b.sport || "")}</td>
-          <td>${escapeHTML(b.bet_type || "")}</td>
+          <td class="bet-main">${escapeHTML(b.bet || "")}<span class="bet-sub">${escapeHTML(b.slate || "")}${b.bet_type ? ` · ${escapeHTML(b.bet_type)}` : ""}</span>${b.notes ? `<span class="bet-sub">${escapeHTML(b.notes)}</span>` : ""}</td>
+          <td class="matchup">${escapeHTML(b.matchup || "")}<span class="bet-sub">${escapeHTML(b.sport || "")}${b.start_et ? ` · ${escapeHTML(b.start_et)}` : ""}</span></td>
           <td>${_betBookTag(b)}</td>
-          <td class="mono">${escapeHTML(b.odds || "")}</td>
-          <td class="mono">$${Number(b.stake || 0).toFixed(2)}</td>
+          <td class="mono num">${escapeHTML(b.odds || "")}</td>
+          <td class="mono num">$${Number(b.stake || 0).toFixed(2)}</td>
+          <td class="mono num ${_betConfidenceCls(b.confidence_pct)}">${_betConfidenceText(b.confidence_pct)}</td>
+          <td class="mono num ${_betEvCls(b.ev_pct)}">${_betEvText(b.ev_pct)}</td>
           <td>${_betResultTag(b.result)}</td>
-          <td class="mono ${_pnlCls(b.profit)}">${b.profit == null ? "—" : _fmtUsd(b.profit)}</td>
-          <td class="mono whitespace-nowrap">${escapeHTML(b.start_et || "")}</td>
-          <td class="text-xs">${escapeHTML(b.notes || "—")}</td>
+          <td class="mono num ${_pnlCls(b.profit)}">${b.profit == null ? "—" : _fmtUsd(b.profit)}</td>
         </tr>`).join("")}</tbody>
       </table>
     </div>`;
@@ -5223,6 +5269,8 @@ function renderBetting(data) {
       <div class="grid grid-cols-2 gap-2 mt-3 text-xs">
         <div><div class="text-[11px] uppercase tracking-wider text-ink-faint font-bold">Odds</div><div class="mono text-ink">${escapeHTML(b.odds || "")}</div></div>
         <div><div class="text-[11px] uppercase tracking-wider text-ink-faint font-bold">Stake</div><div class="mono text-ink">$${Number(b.stake || 0).toFixed(2)}</div></div>
+        <div><div class="text-[11px] uppercase tracking-wider text-ink-faint font-bold">Confidence</div><div class="mono ${_betConfidenceCls(b.confidence_pct)}">${_betConfidenceText(b.confidence_pct)}</div></div>
+        <div><div class="text-[11px] uppercase tracking-wider text-ink-faint font-bold">EV</div><div class="mono ${_betEvCls(b.ev_pct)}">${_betEvText(b.ev_pct)}</div></div>
         <div><div class="text-[11px] uppercase tracking-wider text-ink-faint font-bold">Profit</div><div class="mono ${_pnlCls(b.profit)}">${b.profit == null ? "—" : _fmtUsd(b.profit)}</div></div>
         <div><div class="text-[11px] uppercase tracking-wider text-ink-faint font-bold">Start</div><div class="mono text-ink">${escapeHTML(b.start_et || "")}</div></div>
       </div>
